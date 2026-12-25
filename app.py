@@ -175,23 +175,21 @@ if __name__ == "__main__":
 
     st.markdown(
         """
-        <div style="display:flex;align-items:center;gap:16px;padding:20px 24px;margin-bottom:12px;
-                    border-radius:16px;background:linear-gradient(120deg,#0f172a 0%,#075985 58%,#0284c7 100%);
+        <div style="display:flex;align-items:center;gap:16px;min-height:180px;padding:28px;margin-bottom:12px;
+                    border-radius:16px;background-color:#0f172a;
+                    background-image:linear-gradient(100deg,rgba(15,23,42,.96) 0%,rgba(7,89,133,.86) 48%,rgba(2,132,199,.38) 100%),
+                    url('https://images.unsplash.com/photo-1488646953014-85cb44e25828?q=80&w=1200&auto=format&fit=crop');
+                    background-position:center,right center;background-size:cover;background-repeat:no-repeat;
                     box-shadow:0 8px 20px rgba(15,23,42,.14);">
             <div style="display:flex;align-items:center;justify-content:center;flex:0 0 54px;height:54px;
                         border-radius:14px;background:rgba(255,255,255,.14);font-size:30px;">🌴</div>
-            <div style="min-width:0;">
+            <div style="flex:1;min-width:0;">
                 <div role="heading" aria-level="1"
                      style="color:#fff;font-size:1.8rem;line-height:1.2;font-weight:800;">Vacation Planner</div>
                 <p style="margin:5px 0 0;color:#e0f2fe;font-size:.98rem;line-height:1.45;">
                     Plan a trip around your goals, travel style, and budget—with CrewAI.
                 </p>
             </div>
-            <img
-                src="https://images.unsplash.com/photo-1488646953014-85cb44e25828?q=80&w=600&auto=format&fit=crop"
-                alt="Travel map and camera"
-                style="width:140px;height:96px;object-fit:cover;border-radius:12px;margin-left:auto;"
-            />
         </div>
         """,
         unsafe_allow_html=True,
@@ -587,3 +585,8 @@ if __name__ == "__main__":
         else:
             st.info("Your personalized plan will appear here after you submit the trip details above.")
             st.caption("Or select “Run Default Demo” in Quick Actions to preview a sample plan.")
+
+        st.image(
+            "https://images.unsplash.com/photo-1488646953014-85cb44e25828?q=80&w=1200&auto=format&fit=crop",
+            width="stretch",
+        )
