@@ -173,9 +173,24 @@ if __name__ == "__main__":
             f"</div>"
         )
 
-    # Main Title & Subtitle
-    st.title("🌴 Vacation Planner")
-    st.markdown("##### *Optimized concurrent execution workflow powered by CrewAI*")
+    st.markdown(
+        """
+        <div style="display:flex;align-items:center;gap:16px;padding:20px 24px;margin-bottom:12px;
+                    border-radius:16px;background:linear-gradient(120deg,#0f172a 0%,#075985 58%,#0284c7 100%);
+                    box-shadow:0 8px 20px rgba(15,23,42,.14);">
+            <div style="display:flex;align-items:center;justify-content:center;flex:0 0 54px;height:54px;
+                        border-radius:14px;background:rgba(255,255,255,.14);font-size:30px;">🌴</div>
+            <div>
+                <div role="heading" aria-level="1"
+                     style="color:#fff;font-size:1.8rem;line-height:1.2;font-weight:800;">Vacation Planner</div>
+                <p style="margin:5px 0 0;color:#e0f2fe;font-size:.98rem;line-height:1.45;">
+                    Plan a trip around your goals, travel style, and budget—with CrewAI.
+                </p>
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
 
     # Fetch API keys from environment (default values)
     default_openai_api_key = os.getenv("OPENAI_API_KEY", "")
