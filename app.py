@@ -31,6 +31,7 @@ setup_safe_console_output()
 load_dotenv()
 from crew_planner import (
     validate_destination_quick,
+    validate_travel_party_composition,
     run_vacation_planner
 )
 
@@ -325,7 +326,8 @@ if __name__ == "__main__":
                 family_size = st.text_input(
                     "Travel Party Size & Composition",
                     value="2 adults, 2 children (ages 8 and 5)",
-                    placeholder="e.g. 1 adult OR 2 adults, 2 kids ages 10 and 6"
+                    placeholder="e.g. 1 adult OR 2 adults, 2 kids ages 10 and 6",
+                    help="If you list children's ages, make sure the number of children matches the number of ages."
                 )
 
             submit_btn = st.form_submit_button("🚀 Generate Vacation Plan", type="primary", use_container_width=True)
@@ -337,7 +339,10 @@ if __name__ == "__main__":
     # Trigger execution on form submit or demo click
     trigger_execution = False
     if submit_btn:
-        if not openai_api_key:
+        travel_party_error = validate_travel_party_composition(family_size)
+        if travel_party_error:
+            st.error(f"⚠️ **Travel party details don't match.** {travel_party_error}")
+        elif not openai_api_key:
             # Provide clearer guidance and an offline demo fallback
             st.error("⚠️ **OpenAI API Key missing!** Set `OPENAI_API_KEY` in a `.env` file to run the planner.")
         else:

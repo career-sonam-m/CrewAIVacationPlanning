@@ -129,6 +129,27 @@ def parse_travel_party(family_size: str) -> tuple[int, int]:
     return max(0, adults), max(0, children)
 
 
+def validate_travel_party_composition(family_size: str) -> str | None:
+    """Report when an explicit child count conflicts with listed child ages."""
+    text = (family_size or "").lower()
+    child_count_match = re.search(r"(\d+)\s*(?:children|child|kids?)\b", text)
+    ages_match = re.search(r"\bages?\s*[:=]?\s*([\d\s,&and-]+)", text)
+    if not child_count_match or not ages_match:
+        return None
+
+    child_count = int(child_count_match.group(1))
+    ages = re.findall(r"\d+", ages_match.group(1))
+    if not ages or child_count == len(ages):
+        return None
+
+    count_label = "child" if child_count == 1 else "children"
+    age_label = "age" if len(ages) == 1 else "ages"
+    return (
+        f"You specified {child_count} {count_label} but listed {len(ages)} "
+        f"{age_label} ({' and '.join(ages)}). Please correct the child count or ages."
+    )
+
+
 def has_explicit_flight_destination(destination: str) -> bool:
     """Require a city-country entry or explicit airport code for fare lookups."""
     destination = (destination or "").strip()
@@ -305,7 +326,12 @@ def render_authoritative_budget(budget: dict, attraction_costs: list[dict], curr
 
 def render_authoritative_attractions(attraction_costs: list[dict], currency_symbol: str) -> str:
     """Render the attraction list from the same structured costs used in the budget."""
-    lines = ["## Top 10 Must-Visit Attractions", ""]
+    heading = (
+        "## Top 10 Must-Visit Attractions"
+        if len(attraction_costs) == 10
+        else f"## Must-Visit Attractions ({len(attraction_costs)} of 10 found)"
+    )
+    lines = [heading, ""]
     for index, item in enumerate(attraction_costs, start=1):
         lines.append(f"{index}. **{item['name']}**")
         if item["description"]:
@@ -365,6 +391,155 @@ def extract_exported_budget(text: str) -> tuple[dict | None, str]:
         return None, text or ""
     cleaned = (text or "").replace(match.group(0), "").strip()
     return payload, cleaned
+
+
+def complete_missing_attraction_costs(
+    llm,
+    exported_budget: dict,
+    destination: str,
+    dates: str,
+    currency: str,
+    num_adults: int,
+    num_children: int,
+    cache_dir: Path | None = None,
+) -> dict:
+    """Reuse or make one targeted request for missing, distinct attraction costs."""
+    budget = dict(exported_budget)
+    raw_costs = budget.get("attraction_costs")
+    if not isinstance(raw_costs, list):
+        raw_costs = []
+
+    def normalize_entries(entries: list, excluded_names: set[str]) -> list[dict] | None:
+        normalized = []
+        seen_names = set(excluded_names)
+        try:
+            for item in entries:
+                if not isinstance(item, dict) or not item.get("name") or "total_cost" not in item:
+                    return None
+                name = str(item["name"]).strip()
+                name_key = " ".join(name.casefold().split())
+                amount = float(item["total_cost"])
+                if not name or name_key in seen_names or not math.isfinite(amount) or amount < 0:
+                    return None
+                seen_names.add(name_key)
+                normalized.append({
+                    "name": name,
+                    "description": str(item.get("description") or "").strip(),
+                    "opening_note": str(
+                        item.get("opening_note")
+                        or "Opening hours not verified; confirm before visiting."
+                    ),
+                    "total_cost": round(amount, 2),
+                })
+        except (TypeError, ValueError, OverflowError):
+            return None
+        return normalized
+
+    existing = normalize_entries(raw_costs, set())
+    warnings = budget.get("budget_consistency_warnings")
+    if not isinstance(warnings, list):
+        warnings = []
+    if existing is None:
+        warnings.append("Attraction completion was skipped because existing entries are invalid or duplicated.")
+        budget["budget_consistency_warnings"] = warnings
+        return budget
+    if len(existing) >= 10:
+        return budget
+
+    existing_names = {" ".join(item["name"].casefold().split()) for item in existing}
+    cache_identity = {
+        "destination": " ".join((destination or "").casefold().split()),
+        "dates": " ".join((dates or "").casefold().split()),
+        "currency": " ".join((currency or "").casefold().split()),
+        "num_adults": max(0, int(num_adults)),
+        "num_children": max(0, int(num_children)),
+    }
+    cached_additions = []
+    cache_file = None
+    if cache_dir is not None:
+        identity = json.dumps(cache_identity, sort_keys=True, ensure_ascii=False)
+        cache_key = hashlib.sha256(identity.encode("utf-8")).hexdigest()
+        cache_file = cache_dir / f"attraction-completion-v1-{cache_key}.json"
+        try:
+            ttl_hours = float(os.getenv("VACATION_CACHE_TTL_HOURS", "24"))
+            if cache_file.exists() and cache_file_is_fresh(cache_file, ttl_hours):
+                with open(cache_file, "r", encoding="utf-8") as fh:
+                    cached_data = json.load(fh)
+                if not isinstance(cached_data, dict) or cached_data.get("identity") != cache_identity:
+                    raise ValueError("The cached trip context did not match.")
+                cached_additions = normalize_entries(
+                    cached_data.get("attraction_costs", []),
+                    existing_names,
+                )
+                if cached_additions is None:
+                    raise ValueError("The cached attraction entries were invalid.")
+        except (OSError, ValueError, TypeError, AttributeError) as exc:
+            warnings.append(f"Saved attraction completion data could not be reused: {exc}")
+            cached_additions = []
+
+    missing_count = 10 - len(existing)
+    if len(cached_additions) >= missing_count:
+        budget["attraction_costs"] = existing + cached_additions[:missing_count]
+        if warnings:
+            budget["budget_consistency_warnings"] = warnings
+        return budget
+
+    names_to_avoid = existing + cached_additions
+    needed_from_llm = missing_count - len(cached_additions)
+    traveler_count = max(1, int(num_adults) + int(num_children))
+    prompt = (
+        "Complete a travel plan's itemized attraction-cost list. Return only a JSON array, "
+        f"with exactly {needed_from_llm} new, distinct attraction objects.\n"
+        f"Destination: {destination}\n"
+        f"Travel dates: {dates}\n"
+        f"Travel party: {traveler_count} people "
+        f"({max(0, int(num_adults))} adults, {max(0, int(num_children))} children)\n"
+        f"Currency: {currency}\n"
+        f"Do not repeat these existing attractions: "
+        f"{json.dumps([item['name'] for item in names_to_avoid], ensure_ascii=False)}\n"
+        "Each object must have exactly these fields: name, description, opening_note, total_cost. "
+        "The total_cost must be a non-negative numeric estimate for the entire travel party in the "
+        "specified currency. Do not invent verified opening hours; mark them unverified unless "
+        "confirmed for these dates. Do not return or revise any existing attraction."
+    )
+    try:
+        response = retry_llm_invoke(llm, prompt, "Attraction list completion").content
+        if not isinstance(response, str):
+            raise ValueError("The completion response was not text.")
+        fenced = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", response.strip(), re.DOTALL)
+        additions = json.loads(fenced.group(1) if fenced else response.strip())
+        if not isinstance(additions, list) or len(additions) != needed_from_llm:
+            raise ValueError(f"Expected {needed_from_llm} new attraction entries.")
+        normalized_additions = normalize_entries(
+            additions,
+            {" ".join(item["name"].casefold().split()) for item in names_to_avoid},
+        )
+        if normalized_additions is None:
+            raise ValueError("A new attraction had a duplicate name or invalid cost.")
+
+        all_additions = cached_additions + normalized_additions
+        budget["attraction_costs"] = existing + all_additions
+        if cache_file is not None:
+            try:
+                with open(cache_file, "w", encoding="utf-8") as fh:
+                    json.dump(
+                        {"identity": cache_identity, "attraction_costs": all_additions},
+                        fh,
+                        ensure_ascii=False,
+                        indent=2,
+                    )
+            except (OSError, TypeError, ValueError) as exc:
+                warnings.append(f"Completed attraction data could not be cached: {exc}")
+    except (RuntimeError, ValueError, TypeError, OverflowError) as exc:
+        budget["attraction_costs"] = existing + cached_additions
+        warnings.append(
+            f"Attraction completion failed; only {len(existing) + len(cached_additions)} of 10 "
+            f"attraction costs are available. {exc}"
+        )
+
+    if warnings:
+        budget["budget_consistency_warnings"] = warnings
+    return budget
 
 
 def cache_file_is_fresh(cache_file: Path, ttl_hours: float) -> bool:
@@ -917,7 +1092,7 @@ def run_vacation_planner(vacation_goal, dates, family_size, preferences, api_key
     cache_file = None
     if cache_dir:
         m = hashlib.sha256()
-        m.update(b"vacation-planner-cache-v3")
+        m.update(b"vacation-planner-cache-v4")
         m.update(str(vacation_goal).encode("utf-8"))
         m.update(str(dates).encode("utf-8"))
         m.update(str(family_size).encode("utf-8"))
@@ -1422,6 +1597,16 @@ def run_vacation_planner(vacation_goal, dates, family_size, preferences, api_key
             # Enforce the live-searched fare and flag whether the displayed fare is search-backed
             if extracted_budget and isinstance(extracted_budget, dict):
                 parsed_adults, parsed_children = parse_travel_party(enhanced_family)
+                extracted_budget = complete_missing_attraction_costs(
+                    llm_direct,
+                    extracted_budget,
+                    destination_city,
+                    enhanced_dates,
+                    detected_currency,
+                    parsed_adults,
+                    parsed_children,
+                    cache_dir,
+                )
                 extracted_budget, calculated_budget = validate_and_recompute_budget(
                     extracted_budget,
                     parsed_adults,
@@ -1431,7 +1616,7 @@ def run_vacation_planner(vacation_goal, dates, family_size, preferences, api_key
                     currency_symbol,
                     live_fare["fare_pp"] if live_fare else None,
                 )
-                if len(extracted_budget.get("attraction_costs", [])) == 10:
+                if extracted_budget.get("attraction_costs"):
                     result = replace_attractions_section(
                         result,
                         render_authoritative_attractions(
