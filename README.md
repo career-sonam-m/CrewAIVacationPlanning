@@ -11,6 +11,8 @@ An AI-assisted trip-planning app built with **Streamlit**, **CrewAI**, and **Ope
 - Researches current travel options using Tavily (optional) and Google Flights page data where available.
 - Detects the destination currency and extracts quoted amounts from search results with an OpenAI model.
 - Produces a day-by-day itinerary and destination-specific attractions.
+- Prompts research to check attraction seasonality and date-specific/public-holiday opening hours; unconfirmed hours should be marked for verification.
+- Reconciles the activities total to the exported itemized attraction costs and renders budget totals from Python calculations, not the LLM's prose totals.
 - Calculates flight, lodging, food, activity, transport, subtotal, contingency, and per-person estimates in code.
 - Separates inclusive itinerary days from hotel nights. The departure date is not counted as a hotel night; this app uses a minimum of one hotel night.
 - Recomputes budget totals from the exported cost inputs and includes a flight-fare verification flag when a live fare was found.
@@ -118,6 +120,7 @@ These settings can be placed in `.env` locally or configured as environment vari
 - Hotel nights are calculated separately as the number of nights between check-in and departure; a minimum of one hotel night is used.
 - Food estimates use itinerary days; accommodation estimates use hotel nights.
 - Flight prices are per person, round trip. A live fare, when found, supersedes the fare in the model's JSON output.
+- Flight lookups require a destination city and country or an airport code. A web result for other dates is shown as an estimate, not an exact-date verification; confirm availability with the carrier.
 - Cost values are normalized and totals are calculated by `calculate_trip_budget()`; treat the result as an estimate.
 
 ## Caching and troubleshooting

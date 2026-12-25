@@ -256,8 +256,8 @@ if __name__ == "__main__":
             destination_city = st.text_input(
                 "🛬 Target Destination",
                 value="Rome, Italy",
-                placeholder="e.g. Tokyo, Japan OR Rome, Italy",
-                help="Destination city or country for your vacation."
+                placeholder="e.g. Helsinki, Finland or Helsinki (HEL)",
+                help="Enter the arrival city and country (or airport code) for accurate flight searches; a country alone is not specific enough."
             )
 
             # Vacation Goal
@@ -444,9 +444,14 @@ if __name__ == "__main__":
                 
                 if airline and route and flight_cost is not None:
                     sym = res.get("currency_symbol", "")
+                    flight_heading = (
+                        "Flight search result"
+                        if eb.get("flight_fare_verified")
+                        else "Unverified flight estimate"
+                    )
                     link_line = f"  \n**Link:** [Book / Compare Flights]({flight_src})" if flight_src else ""
                     st.info(
-                        f"✈️ **Recommended Flight**\n\n"
+                        f"✈️ **{flight_heading}**\n\n"
                         f"**Airline:** {airline}  \n"
                         f"**Route:** {route}  \n"
                         f"**Cost:** {sym}{flight_cost:,.2f} per person (round trip)"
@@ -454,9 +459,11 @@ if __name__ == "__main__":
                     )
                     if eb.get("flight_fare_verified") is False:
                         st.warning(
-                            "⚠️ This fare is an estimate, not backed by a live flight search "
-                            "(add a TAVILY_API_KEY for live data). Please confirm the price on the booking link."
+                            "⚠️ This fare was not confirmed for the exact travel dates and route. Treat it as an estimate."
                         )
+                    st.caption("Flight availability and prices change; confirm the exact route and dates with the airline or booking provider.")
+                for warning in eb.get("budget_consistency_warnings", []):
+                    st.warning(warning)
 
             # Extract Money Saving Tips from plan
             plan_text = res["result"]

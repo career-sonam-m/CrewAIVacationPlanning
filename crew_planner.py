@@ -12,6 +12,7 @@ This module defines the CrewAI multi-agent system including:
 import os
 import hashlib
 import json
+import math
 import time
 from pathlib import Path
 from typing import Type
@@ -125,6 +126,20 @@ def parse_travel_party(family_size: str) -> tuple[int, int]:
     return max(0, adults), max(0, children)
 
 
+def has_explicit_flight_destination(destination: str) -> bool:
+    """Require a city-country entry or explicit airport code for fare lookups."""
+    destination = (destination or "").strip()
+    return bool("," in destination or re.search(r"\([A-Za-z]{3}\)", destination))
+
+
+def destination_from_flight_route(flight_route: str) -> str:
+    """Extract the destination half of a generated flight route."""
+    parts = re.split(r"\s*(?:→|->|\bto\b)\s*", flight_route or "", maxsplit=1, flags=re.IGNORECASE)
+    if len(parts) != 2:
+        return ""
+    return parts[1].strip()
+
+
 def normalize_extracted_budget(
     extracted_budget: dict,
     num_adults: int,
@@ -146,7 +161,7 @@ def normalize_extracted_budget(
         try:
             value = float(normalized.get(field, 0.0))
             normalized[field] = round(max(0.0, value), 2)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             normalized[field] = 0.0
 
     normalized["num_adults"] = max(0, int(num_adults))
@@ -160,6 +175,50 @@ def normalize_extracted_budget(
 
     normalized["airline_name"] = str(normalized.get("airline_name") or "").strip()
     normalized["flight_route"] = str(normalized.get("flight_route") or "").strip()
+    if not isinstance(normalized.get("budget_consistency_warnings"), list):
+        normalized["budget_consistency_warnings"] = []
+    attraction_costs = normalized.get("attraction_costs")
+    if isinstance(attraction_costs, list) and attraction_costs:
+        normalized_costs = []
+        for item in attraction_costs:
+            try:
+                if not isinstance(item, dict) or not item.get("name") or "total_cost" not in item:
+                    raise ValueError("Attraction entry must include a name and total_cost.")
+                name = str(item["name"]).strip()
+                amount = float(item["total_cost"])
+                if not name or not math.isfinite(amount) or amount < 0:
+                    raise ValueError("Attraction entry has an invalid name or total_cost.")
+                normalized_costs.append({
+                    "name": name,
+                    "description": str(item.get("description") or "").strip(),
+                    "opening_note": str(item.get("opening_note") or "Opening hours not verified; confirm before visiting."),
+                    "total_cost": round(amount, 2),
+                })
+            except (TypeError, ValueError, OverflowError):
+                normalized_costs = []
+                break
+        normalized["attraction_costs"] = normalized_costs
+        if normalized_costs:
+            attraction_total = round(sum(item["total_cost"] for item in normalized_costs), 2)
+            if abs(normalized["activities"] - attraction_total) > 0.01:
+                normalized.setdefault("budget_consistency_warnings", []).append(
+                    f"Activities total was corrected from {normalized['activities']:.2f} "
+                    f"to the listed attraction total of {attraction_total:.2f}."
+                )
+            normalized["activities"] = attraction_total
+            normalized["attraction_costs"] = normalized_costs
+            if len(normalized_costs) != 10:
+                normalized.setdefault("budget_consistency_warnings", []).append(
+                    f"Expected costs for 10 attractions, received {len(normalized_costs)}."
+                )
+        else:
+            normalized.setdefault("budget_consistency_warnings", []).append(
+                "Attraction costs could not be reconciled because the exported cost list is invalid."
+            )
+    else:
+        normalized.setdefault("budget_consistency_warnings", []).append(
+            "Attraction costs were not itemized; the activity total could not be reconciled."
+        )
     return normalized
 
 
@@ -209,6 +268,85 @@ def validate_and_recompute_budget(
     normalized["contingency_amt"] = calculated["contingency_amt"]
     normalized.setdefault("budget_consistency_warnings", [])
     return normalized, calculated
+
+
+def render_authoritative_budget(budget: dict, attraction_costs: list[dict], currency: str) -> str:
+    """Render a budget section using only programmatically calculated totals."""
+    symbol = budget["currency_symbol"]
+    lines = [
+        f"## Programmatically Recalculated Budget ({currency})",
+        "",
+        f"- **Flights:** {symbol}{budget['flights_total']:,.2f} "
+        f"({symbol}{budget['flight_pp']:,.2f} × {budget['total_travelers']} travelers)",
+        f"- **Accommodation:** {symbol}{budget['hotel_total']:,.2f} "
+        f"({symbol}{budget['hotel_pn']:,.2f} per night × {budget['hotel_nights']} nights)",
+        f"- **Food:** {symbol}{budget['food_total']:,.2f} "
+        f"({symbol}{budget['food_ppd']:,.2f} per person/day × {budget['total_travelers']} travelers "
+        f"× {budget['num_days']} days)",
+    ]
+    if attraction_costs:
+        lines.extend(["- **Attractions:**", *[
+            f"  - {item['name']}: {symbol}{item['total_cost']:,.2f}"
+            for item in attraction_costs
+        ]])
+    lines.extend([
+        f"- **Activities total:** {symbol}{budget['activities']:,.2f}",
+        f"- **Local transport:** {symbol}{budget['transport']:,.2f}",
+        f"- **Subtotal:** {symbol}{budget['subtotal']:,.2f}",
+        f"- **Contingency ({budget['contingency_pct']:g}%):** {symbol}{budget['contingency_amt']:,.2f}",
+        f"- **Final estimated budget:** **{symbol}{budget['grand_total']:,.2f}**",
+        f"- **Per person:** {symbol}{budget['per_person']:,.2f}",
+    ])
+    return "\n".join(lines)
+
+
+def render_authoritative_attractions(attraction_costs: list[dict], currency_symbol: str) -> str:
+    """Render the attraction list from the same structured costs used in the budget."""
+    lines = ["## Top 10 Must-Visit Attractions", ""]
+    for index, item in enumerate(attraction_costs, start=1):
+        lines.append(f"{index}. **{item['name']}**")
+        if item["description"]:
+            lines.append(f"   - {item['description']}")
+        lines.append(f"   - **Cost for the travel party:** {currency_symbol}{item['total_cost']:,.2f}")
+        lines.append(f"   - **Opening hours:** {item['opening_note']}")
+    return "\n".join(lines)
+
+
+def replace_attractions_section(text: str, replacement: str) -> str:
+    """Replace the model-written attraction list with reconciled structured entries."""
+    heading = re.compile(
+        r"(?ims)^#{1,6}\s+[^\n]*(?:top\s*)?(?:10\s*)?must-visit attractions[^\n]*\n.*?(?=^#{1,6}\s|\Z)"
+    )
+    if heading.search(text):
+        return heading.sub(replacement + "\n\n", text, count=1).strip()
+    return text
+
+
+def replace_budget_section(text: str, replacement: str) -> str:
+    """Replace a generated budget section, or insert one before money-saving tips."""
+    budget_heading = re.compile(
+        r"(?ims)^#{1,6}\s+[^\n]*budget breakdown[^\n]*\n.*?(?=^#{1,6}\s|\Z)"
+    )
+    if budget_heading.search(text):
+        return budget_heading.sub(replacement + "\n\n", text, count=1).strip()
+    tips_heading = re.search(r"(?im)^#{1,6}\s+money saving tips\b", text)
+    if tips_heading:
+        return (text[:tips_heading.start()].rstrip() + "\n\n" + replacement + "\n\n" + text[tips_heading.start():]).strip()
+    return (text.rstrip() + "\n\n" + replacement).strip()
+
+
+def replace_final_total_section(text: str, budget: dict) -> str:
+    """Keep a separately rendered final-total section consistent with calculated totals."""
+    heading = re.compile(
+        r"(?ims)^#{1,6}\s+[^\n]*(?:final total estimated cost|final estimated budget)[^\n]*\n.*?(?=^#{1,6}\s|\Z)"
+    )
+    replacement = (
+        "## Final Total Estimated Cost\n\n"
+        f"**Final Estimated Budget: {budget['currency_symbol']}{budget['grand_total']:,.2f}**"
+    )
+    if heading.search(text):
+        return heading.sub(replacement + "\n\n", text, count=1).strip()
+    return text
 
 
 def extract_exported_budget(text: str) -> tuple[dict | None, str]:
@@ -554,6 +692,7 @@ def _google_flights_fare(origin_city, destination_city, dates, currency):
         "airline": airline,
         "fare_pp": round(price, 2),
         "currency": currency,
+        "exact_dates": True,
         "basis": f"Google Flights round-trip total for {dates}, "
                  f"{'non-stop' if stops == 0 else f'{stops} stop(s)'} (taxes included, 1 adult).",
     }
@@ -626,6 +765,7 @@ def lookup_flight_fare(llm, origin_city, destination_city, dates, currency, sear
             "airline": data.get("airline") or None,
             "fare_pp": round(fare * rate, 2),
             "currency": currency,
+            "exact_dates": False,
             "basis": basis,
         }
     except Exception:
@@ -774,7 +914,7 @@ def run_vacation_planner(vacation_goal, dates, family_size, preferences, api_key
     cache_file = None
     if cache_dir:
         m = hashlib.sha256()
-        m.update(b"vacation-planner-cache-v2")
+        m.update(b"vacation-planner-cache-v3")
         m.update(str(vacation_goal).encode("utf-8"))
         m.update(str(dates).encode("utf-8"))
         m.update(str(family_size).encode("utf-8"))
@@ -887,25 +1027,57 @@ def run_vacation_planner(vacation_goal, dates, family_size, preferences, api_key
         except Exception:
             pass
         hotel_nights = max(1, trip_num_days - 1)
+        try:
+            trip_start = datetime.strptime(enhanced_dates.split(" to ")[0], "%Y-%m-%d").date()
+            days_until_trip = (trip_start - datetime.now().date()).days
+        except ValueError:
+            days_until_trip = None
         trip_duration_line = (
             f"TRIP DURATION: exactly {trip_num_days} days. Use this EXACT number for every "
             f"itinerary and food-day calculation. HOTEL NIGHTS: exactly {hotel_nights} nights "
             "(check-in through the night before departure). Do NOT use hotel nights as itinerary "
             "day count or recount the duration from wording elsewhere.\n"
         )
+        if days_until_trip is not None and days_until_trip <= 90:
+            booking_guidance = (
+                f"The trip begins in {max(0, days_until_trip)} days. Do not recommend booking flights "
+                "months in advance; give actions the traveler can take now and note that prices and "
+                "availability can change.\n"
+            )
+        else:
+            booking_guidance = (
+                "Give date-appropriate booking advice. Do not promise specific savings without a source.\n"
+            )
+        travel_readiness_line = (
+            f"Travel dates: {enhanced_dates}. Check official opening hours for those exact dates, including "
+            "public holidays. Exclude seasonal attractions unless an official source confirms they operate "
+            "during the trip. If hours cannot be confirmed, mark them unverified and provide a year-round "
+            "alternative. Do not infer travelers' passport nationality from their departure city. State that "
+            "each traveler must verify visa and entry requirements for their passport; flag this as urgent when "
+            f"the trip begins within 30 days ({days_until_trip if days_until_trip is not None else 'unknown'} days).\n"
+        )
 
         # Look up a live round-trip fare in the destination currency so agents don't guess it
-        live_fare = lookup_flight_fare(
-            llm_direct, origin_city, destination_city, enhanced_dates, detected_currency, web_search_tool
-        )
+        live_fare = None
+        if has_explicit_flight_destination(destination_city):
+            live_fare = lookup_flight_fare(
+                llm_direct, origin_city, destination_city, enhanced_dates, detected_currency, web_search_tool
+            )
         flight_fare_line = ""
         if live_fare:
             airline_hint = f" on {live_fare['airline']}" if live_fare["airline"] else ""
+            fare_label = (
+                "EXACT-DATE LIVE FLIGHT SEARCH RESULT"
+                if live_fare.get("exact_dates")
+                else "LIVE FLIGHT FARE ESTIMATE (dates may differ)"
+            )
             flight_fare_line = (
-                f"VERIFIED LIVE FLIGHT FARE (from web search): {currency_symbol}{live_fare['fare_pp']:,.2f} "
+                f"{fare_label}: {currency_symbol}{live_fare['fare_pp']:,.2f} "
                 f"({detected_currency}) per person, round-trip economy{airline_hint}. "
                 f"Basis: {live_fare['basis']} "
-                "Use this EXACT per-person fare for all flight calculations, for the flight section, and for "
+                "Use this per-person fare for estimates only when the search result matches the exact origin, "
+                "destination city/airport, and dates. Otherwise label it unverified. Use it for the flight "
+                "section and "
                 "flight_pp in the JSON export. Express EVERY amount in "
                 f"{detected_currency}; never copy amounts in any other currency (such as INR) from search results.\n"
             )
@@ -915,7 +1087,7 @@ def run_vacation_planner(vacation_goal, dates, family_size, preferences, api_key
         )
         if cost_benchmarks:
             flight_fare_line += (
-                "VERIFIED LIVE PRICE BENCHMARKS (from web search, already in "
+                "LIVE PRICE BENCHMARKS (from web search, already in "
                 f"{detected_currency}). Base your estimates on these figures and scale them to the "
                 "travel party (rooms needed, number of travelers, trip days); only deviate when the research "
                 "findings show a clearly better-sourced figure, and say so:\n"
@@ -937,11 +1109,18 @@ def run_vacation_planner(vacation_goal, dates, family_size, preferences, api_key
         financial_tools = search_tools + [trip_budget_calculator]
 
         flight_research_instruction = (
-            f"- Flights: use the verified fare above for the recommended option on {flight_route}. "
-            "Do not search for or invent competing fare estimates; the live lookup is authoritative.\n"
+            f"- Flights: use the live search result above as a fare estimate for {flight_route}. "
+            "Call it exact-date only when the source confirms those exact dates and airports; do not invent alternatives.\n"
             if live_fare
-            else f"- Flights: find one current round-trip economy fare for {flight_route} using web search. "
+            else f"- Flights: find one round-trip economy fare for the exact route {flight_route} and dates using web search. "
             "Do not repeat searches for the same route and dates.\n"
+            if has_explicit_flight_destination(destination_city)
+            else (
+                "- Flights: the destination field contains no specific city or airport, so do not claim a fare, "
+                "airline, or nonstop route for it. If the traveler explicitly named a single arrival city in "
+                "the vacation goal, use that city for a clearly labeled search link; otherwise mark the flight "
+                "estimate unverified and request a city/airport.\n"
+            )
         )
 
         research_agent = Agent(
@@ -1042,6 +1221,7 @@ def run_vacation_planner(vacation_goal, dates, family_size, preferences, api_key
                 f"{trip_duration_line}"
                 f"{flight_fare_line}"
                 f"Travel party: {enhanced_family}\n"
+                f"{travel_readiness_line}"
                 f"Preferences: {preferences}\n\n"
                 "DYNAMIC PRICING INSTRUCTIONS:\n"
                 "1. Analyze travel dates for seasonality impact on pricing\n"
@@ -1050,7 +1230,10 @@ def run_vacation_planner(vacation_goal, dates, family_size, preferences, api_key
                 "4. Do not repeat searches for facts already present in the live data below\n\n"
                 "Provide DIVERSE and SPECIFIC recommendations:\n"
                 f"{flight_research_instruction}"
-                f"  * Give airline and direct/connecting details for {flight_route}; recommend NON-STOP (direct) flights by default and only mention connecting flights if no non-stop exists.\n"
+                f"  * Use the exact city/airport from {flight_route}, or the single arrival city explicitly named "
+                "in the vacation goal when the destination field gives only a country. Only claim a specific "
+                "airline, nonstop service, or live fare when a source confirms the exact route and dates; "
+                "otherwise label it unverified and provide a city-specific search link.\n"
                 "- 2-3 accommodation types with SPECIFIC, UNIQUE hotels/properties:\n"
                 "  * Avoid generic chain hotels when possible\n"
                 "  * Provide options suitable for the composition of the party\n"
@@ -1059,6 +1242,9 @@ def run_vacation_planner(vacation_goal, dates, family_size, preferences, api_key
                 "  * Rail passes, car rental, ride-sharing and public transit costs\n"
                 "- 10 must-visit attractions:\n"
                 "  * Attraction name, location, visit duration, cost per person in LOCAL CURRENCY\n"
+                "  * Check official opening dates/hours for these exact dates, including public holidays. "
+                "Exclude seasonal attractions that are closed; if hours cannot be confirmed, label them "
+                "unverified and include a year-round alternative.\n"
                 f"  * IMPORTANT: If {enhanced_family} has NO children/kids, do NOT recommend child-centric attractions\n"
                 "  * Booking requirements and money-saving tips\n\n"
                 f"Use the LOCAL CURRENCY ({detected_currency}) for all pricing.\n"
@@ -1079,6 +1265,7 @@ def run_vacation_planner(vacation_goal, dates, family_size, preferences, api_key
                 f"Dates: {enhanced_dates}\n"
                 f"{trip_duration_line}"
                 f"Travel party: {enhanced_family}\n"
+                f"{travel_readiness_line}"
                 f"Preferences: {preferences}\n\n"
                 "Use the research findings from the Research Specialist to inform your schedule.\n\n"
                 "For each day list:\n"
@@ -1108,27 +1295,30 @@ def run_vacation_planner(vacation_goal, dates, family_size, preferences, api_key
                 f"{trip_duration_line}"
                 f"{flight_fare_line}"
                 f"Travel party: {enhanced_family}\n"
+                f"{travel_readiness_line}"
                 f"Preferences: {preferences}\n\n"
                 "Use the research findings from the Research Specialist and the live price benchmarks supplied above. "
                 "Do not search again for prices already supplied.\n"
                 "Use the Trip Budget Calculator once for the complete itemized budget after choosing the input rates.\n\n"
                 "FLIGHT COSTS:\n"
                 f"1. The flight route is: {flight_route} (round-trip). Use this EXACT route for pricing.\n"
-                "2. Name the specific airline for the recommended option when supported by the live lookup or research. Recommend a non-stop (direct) flight by default.\n"
-                "3. Use the verified live fare exactly when provided. Otherwise use a sourced round-trip economy fare "
-                "from the research findings; never substitute a one-way fare.\n"
+                "2. Name an airline and claim nonstop service only when a source supports those exact details.\n"
+                "3. Use a live fare only if its source matches the exact origin, destination city/airport and dates. "
+                "Otherwise label the fare unverified; never substitute a one-way fare or invent a source.\n"
                 "4. Count the total number of travelers. Children aged 2+ require a full paid seat.\n"
-                "5. Cite the available flight source; do not perform another fare search.\n\n"
+                "5. Cite a source for the exact route and dates; if unavailable, say the fare is unverified.\n\n"
                 "ACCOMMODATION:\n"
                 "- Based on party size, determine number of rooms required.\n"
-                f"- Include the chosen nightly rate, room count and exactly {hotel_nights} hotel nights "
+                f"- Include the combined nightly accommodation cost for all rooms and exactly {hotel_nights} hotel nights "
                 "in the budget calculator inputs. Do not include the departure date as a hotel night.\n\n"
                 "FOOD & DINING:\n"
                 "- Estimate daily food spend per person from the live benchmark above when provided, otherwise "
                 "from search results for this destination's cost of living.\n"
                 "- Use the selected daily food rate, number of people and trip duration in the budget calculator inputs.\n\n"
                 "ACTIVITIES & LOCAL TRANSPORT:\n"
-                "- Use attraction ticket prices from research for the specific party composition.\n"
+                "- Use attraction ticket prices from research for the specific party composition. The cost for each "
+                "attraction must be a total for the whole party. The activity total must equal the sum of the ten "
+                "attraction totals listed in the final plan. Do not add unexplained costs.\n"
                 "- Estimate local transport costs for the trip duration.\n\n"
                 "GRAND TOTAL:\n"
                 "- Use the budget calculator result for the subtotal, contingency and grand total.\n"
@@ -1173,16 +1363,22 @@ def run_vacation_planner(vacation_goal, dates, family_size, preferences, api_key
                 f"- Executive summary (1-2 paragraphs). Explicitly state travel party: {enhanced_family}\n"
                 f"- Top 10 Must-Visit Attractions with descriptions for {enhanced_family}\n"
                 f"  * IMPORTANT: If {enhanced_family} has NO kids/children, no child-centric activities\n"
-                f"- Complete Budget Breakdown in LOCAL CURRENCY ({detected_currency}) — clearly itemized. FOR FLIGHTS: explicitly state the flight route ({flight_route}) and the specific airline name(s) recommended.\n"
-                "- Risk notes and contingencies\n"
+                f"- A day-by-day itinerary with exactly {trip_num_days} numbered days and calendar dates, "
+                "each containing morning, afternoon, evening, and opening-hours notes. Do not omit this section.\n"
+                f"- Complete Budget Breakdown in LOCAL CURRENCY ({detected_currency}) — clearly itemized. "
+                f"FOR FLIGHTS: state the exact route ({flight_route}); only claim airline, nonstop service, "
+                "or fare details supported by a source matching that route and these dates. Otherwise label them unverified.\n"
+                "- Risk notes and contingencies, including a prominent passport-specific visa/entry check. "
+                "Do not infer nationality from departure location; say nationality was not supplied if unknown.\n"
                 "- Final total estimated cost prominently displayed with currency code and symbol\n"
                 "- MONEY SAVING TIPS: End with a section titled '## Money Saving Tips' with exactly 5 practical tips:\n"
                 "  1) flight booking strategy, 2) accommodation saving, 3) food/dining saving,\n"
                 "  4) transport saving, 5) activities/attractions saving\n"
-                "  Include estimated saving amount in local currency where possible.\n"
+                f"  {booking_guidance}"
+                "  Do not make up savings; use a sourced estimate or state that savings vary.\n"
                 "- DO NOT write any booking checklist or booking timeline section — that is handled separately.\n"
                 "- RAW DATA EXPORT: At the very end of your response, output a strict JSON block enclosed in ```json ... ``` tags containing exactly these keys in local currency (costs as floats, text as strings, counts as integers):\n"
-                '  {"airline_name": "<Specific recommended airline>", "flight_route": "<origin to destination>", "flight_pp": <round-trip flight cost PER PERSON (do NOT put total cost)>, "hotel_pn": <one-room-equivalent nightly accommodation cost>, "food_ppd": <food cost PER PERSON PER DAY, such that food_ppd * total travelers (adults + children) * num_days EXACTLY equals the Food total you displayed \u2014 do NOT put the per-day cost for the whole family here>, "activities": <total activities cost>, "transport": <total local transport cost>, "num_adults": <total adults>, "num_children": <total children>, "num_days": '
+                '  {"airline_name": "<airline only if sourced, otherwise null>", "flight_route": "<exact origin city/airport to destination city/airport>", "flight_pp": <round-trip fare PER PERSON>, "hotel_pn": <combined nightly cost for all rooms>, "food_ppd": <food cost PER PERSON PER DAY>, "attraction_costs": [{"name": "<attraction>", "description": "<short description>", "opening_note": "<official date-specific hours/source or explicitly unverified>", "total_cost": <total for all travelers>}], "activities": <MUST equal sum of exactly 10 attraction_costs.total_cost; no unexplained amount>, "transport": <total local transport cost>, "num_adults": <total adults>, "num_children": <total children>, "num_days": '
                 f'<MUST be exactly {trip_num_days}, the trip duration given above — do not use any other number>, "contingency_pct": <the exact contingency percentage you used, e.g. 12.0>}}\n\n'
                 "Format clearly for sharing with travelers. Ensure all monetary amounts use the correct currency symbol."
             ),
@@ -1223,7 +1419,7 @@ def run_vacation_planner(vacation_goal, dates, family_size, preferences, api_key
             # Enforce the live-searched fare and flag whether the displayed fare is search-backed
             if extracted_budget and isinstance(extracted_budget, dict):
                 parsed_adults, parsed_children = parse_travel_party(enhanced_family)
-                extracted_budget, _ = validate_and_recompute_budget(
+                extracted_budget, calculated_budget = validate_and_recompute_budget(
                     extracted_budget,
                     parsed_adults,
                     parsed_children,
@@ -1232,16 +1428,41 @@ def run_vacation_planner(vacation_goal, dates, family_size, preferences, api_key
                     currency_symbol,
                     live_fare["fare_pp"] if live_fare else None,
                 )
+                if len(extracted_budget.get("attraction_costs", [])) == 10:
+                    result = replace_attractions_section(
+                        result,
+                        render_authoritative_attractions(
+                            extracted_budget["attraction_costs"],
+                            currency_symbol,
+                        ),
+                    )
+                result = replace_budget_section(
+                    result,
+                    render_authoritative_budget(
+                        calculated_budget,
+                        extracted_budget.get("attraction_costs", []),
+                        detected_currency,
+                    ),
+                )
+                result = replace_final_total_section(result, calculated_budget)
                 if live_fare:
                     if live_fare["airline"]:
                         extracted_budget["airline_name"] = live_fare["airline"]
-                extracted_budget["flight_fare_verified"] = bool(live_fare)
+                extracted_budget["flight_fare_verified"] = bool(
+                    live_fare and live_fare.get("exact_dates")
+                )
             # Construct highly-accurate dynamic search URL based on traveler specification cities and travel dates
             # instead of using generic landing/cached pages which are not for the right dates.
             precise_search_url = ""
             try:
                 origin_p = origin_city.strip() if origin_city else ""
                 dest_p = destination_city.strip() if destination_city else ""
+                if extracted_budget:
+                    route_destination = destination_from_flight_route(
+                        extracted_budget.get("flight_route", "")
+                    )
+                    if route_destination:
+                        dest_p = route_destination
                 
                 # Try to parse start and end dates from enhanced_dates
                 start_date_str = ""
