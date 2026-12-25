@@ -228,19 +228,19 @@ if __name__ == "__main__":
 
     st.sidebar.markdown("---")
 
-    st.sidebar.markdown("### 🛠️ Agent Tools Suite")
+    st.sidebar.markdown("### 🛠️ Agent Tools")
     st.sidebar.markdown("""
-    - 🌐 `TrackedTavilySearchTool`: Live Tavily web search with URL citation tracking.
-    - 📊 `TripCostCalculatorTool`: Structured calculator used by the Financial Coordinator for the itemized budget and totals.
+    - 🌐 `TrackedTavilySearchTool`: Optional live Tavily search when `TAVILY_API_KEY` is configured; records source URLs for citations.
+    - 🧮 `TripCostCalculatorTool`: Dedicated budget calculator for itemized trip costs and totals.
     """)
 
     st.sidebar.markdown("---")
 
     st.sidebar.markdown("### 💡 Tips for Best Results")
     st.sidebar.info("""
-    - **Be specific with your destination**: State exact cities or areas (e.g., *'Plan a 7-day trip to Kyoto and Osaka'*).
-    - **Define traveler composition**: Specify *'1 adult'*, *'2 adults'*, or *'2 adults, 2 kids (ages 8 and 5)'*. The agents adapt pacing, lodging, and child-friendliness!
-    - **Specify preferences**: State your travel style, budget tier, or special interests (e.g. *food, anime, hiking*).
+    - **Be specific about your destination**: For flight searches, enter a city and country or airport code (e.g., *'Plan a 7-day trip to Kyoto, Japan, with time in Osaka'*).
+    - **Describe your travel party**: Include the number of adults and children, plus children's ages, so recommendations can be tailored.
+    - **Share preferences and constraints**: Mention your budget, pace, interests, or anything you want to avoid.
     """)
 
     # Setup default dates
