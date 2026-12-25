@@ -586,7 +586,8 @@ if __name__ == "__main__":
             st.info("Your personalized plan will appear here after you submit the trip details above.")
             st.caption("Or select “Run Default Demo” in Quick Actions to preview a sample plan.")
 
-        st.image(
-            "https://images.unsplash.com/photo-1488646953014-85cb44e25828?q=80&w=1200&auto=format&fit=crop",
-            width=280,
+        travel_photo_url = (
+            "https://images.unsplash.com/photo-1488646953014-85cb44e25828?"
+            "q=80&w=1200&auto=format&fit=crop"
         )
+        st.image(travel_photo_url, width=340)
