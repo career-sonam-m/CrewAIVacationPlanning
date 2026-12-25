@@ -55,6 +55,26 @@ def get_currency_symbol(currency_str: str) -> str:
     return currency_str.strip()
 
 
+def extract_markdown_section(markdown: str, title_pattern: str) -> tuple[str, str]:
+    """Return a Markdown section body and the document with that section removed."""
+    heading = re.compile(
+        r"(?im)^(?P<level>#{1,6})\s*(?:[^\w\s]+\s*)?(?:" + title_pattern + r")\s*$"
+    )
+    match = heading.search(markdown or "")
+    if not match:
+        return "", markdown or ""
+
+    heading_level = len(match.group("level"))
+    next_heading = re.search(
+        r"(?m)^#{1," + str(heading_level) + r"}\s+",
+        markdown[match.end():],
+    )
+    section_end = match.end() + next_heading.start() if next_heading else len(markdown)
+    section_body = markdown[match.end():section_end].strip()
+    remaining = (markdown[:match.start()] + markdown[section_end:]).strip()
+    return section_body, remaining
+
+
 def validate_and_adjust_dates(date_str: str) -> str:
     """Validate that travel dates are in the future relative to the current date.
     Adjusts them if needed while preserving the duration of the trip."""

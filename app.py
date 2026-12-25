@@ -22,6 +22,7 @@ import streamlit as st
 from utils import (
     setup_safe_console_output,
     generate_default_demo_dates,
+    extract_markdown_section,
 )
 
 # Apply safe writer globally for Windows Unicode symbol handling
@@ -216,7 +217,12 @@ if __name__ == "__main__":
     # Use environment variables directly (hidden from UI)
     openai_api_key = default_openai_api_key
     tavily_api_key = default_tavily_api_key
-    
+
+    st.sidebar.image(
+        "https://images.unsplash.com/photo-1507525428034-b723cf961d3e?"
+        "q=80&w=800&auto=format&fit=crop",
+        width=260,
+    )
     st.sidebar.markdown("### 🤖 CrewAI Multi-Agent Team")
     st.sidebar.markdown("""
     This app orchestrates **4 specialized AI agents** operating in sequential and concurrent workflows:
@@ -471,38 +477,12 @@ if __name__ == "__main__":
                 
             st.markdown("---")
 
-            # Dedicated Flight Information Section
             if res.get("extracted_budget"):
                 eb = res["extracted_budget"]
-                airline = eb.get("airline_name")
-                route = eb.get("flight_route")
-                flight_cost = eb.get("flight_pp")
-                flight_src = eb.get("flight_source")
-                
-                if airline and route and flight_cost is not None:
-                    sym = res.get("currency_symbol", "")
-                    flight_heading = (
-                        "Flight search result"
-                        if eb.get("flight_fare_verified")
-                        else "Unverified flight estimate"
-                    )
-                    link_line = f"  \n**Link:** [Book / Compare Flights]({flight_src})" if flight_src else ""
-                    st.info(
-                        f"✈️ **{flight_heading}**\n\n"
-                        f"**Airline:** {airline}  \n"
-                        f"**Route:** {route}  \n"
-                        f"**Cost:** {sym}{flight_cost:,.2f} per person (round trip)"
-                        f"{link_line}"
-                    )
-                    if eb.get("flight_fare_verified") is False:
-                        st.warning(
-                            "⚠️ This fare was not confirmed for the exact travel dates and route. Treat it as an estimate."
-                        )
-                    st.caption("Flight availability and prices change; confirm the exact route and dates with the airline or booking provider.")
                 for warning in eb.get("budget_consistency_warnings", []):
                     st.warning(warning)
 
-            # Extract Money Saving Tips from plan
+            # Render risk notes and saving tips as separate, styled sections.
             plan_text = res["result"]
 
             # Escape '$' so Streamlit markdown doesn't treat currency as LaTeX math
@@ -514,19 +494,16 @@ if __name__ == "__main__":
 
             plan_text = _escape_dollar_signs(plan_text)
 
-            tips_section = ""
-            tips_marker = "## Money Saving Tips"
-            if tips_marker in plan_text:
-                parts = plan_text.split(tips_marker, 1)
-                tips_section = parts[1].strip()
-                # Also trim at the next ## heading if present so we don't double-display
-                import re as _re
-                next_heading = _re.search(r'\n##\s', tips_section)
-                if next_heading:
-                    tips_section = tips_section[:next_heading.start()].strip()
+            tips_section, display_text = extract_markdown_section(
+                plan_text,
+                r"Money Saving Tips",
+            )
+            risk_section, display_text = extract_markdown_section(
+                display_text,
+                r"(?:Risk Notes?|Risks?)\s+(?:and|&)\s+Contingencies",
+            )
 
-            # 1. Main Markdown Travel Plan (strip out the Money Saving Tips section to avoid duplication)
-            display_text = plan_text.split(tips_marker)[0].strip() if tips_marker in plan_text else plan_text
+            # 1. Main Markdown Travel Plan (sections below are rendered separately)
             display_text = re.sub(
                 r'(?m)^#{1,6}\s*Top\s*Must-Visit\s*Attractions\s*$',
                 '## Top Must-Visit Attractions',
@@ -562,7 +539,29 @@ if __name__ == "__main__":
                 sources_html += "</div>"
                 st.markdown(sources_html, unsafe_allow_html=True)
 
-            # 4. Money Saving Tips at the bottom
+            # 4. Risk notes and contingencies
+            if risk_section:
+                currency_used = escape(str(res.get("currency") or "destination currency"))
+                st.markdown(f"""
+                    <div style="
+                        background: linear-gradient(135deg, #fff7ed 0%, #ffedd5 100%);
+                        border: 1px solid #fdba74;
+                        border-left: 4px solid #f97316;
+                        border-radius: 10px;
+                        padding: 18px 22px;
+                        margin-bottom: 18px;
+                    ">
+                        <div style="font-family:'Noto Sans',sans-serif; font-size:1rem; font-weight:700; color:#9a3412; margin-bottom:6px;">
+                            ⚠️ Risk Notes and Contingencies
+                        </div>
+                        <div style="font-family:'Noto Sans',sans-serif; font-size:0.85rem; color:#7c2d12; margin-bottom:10px;">
+                            Currency used: <strong>{currency_used}</strong>
+                        </div>
+                """, unsafe_allow_html=True)
+                st.markdown(risk_section, unsafe_allow_html=False)
+                st.markdown("</div>", unsafe_allow_html=True)
+
+            # 5. Money Saving Tips at the bottom
             if tips_section:
                 st.markdown("""
                     <div style="
@@ -580,7 +579,7 @@ if __name__ == "__main__":
                 st.markdown(tips_section)
                 st.markdown("</div>", unsafe_allow_html=True)
 
-            # 5. Download plan as markdown file
+            # 6. Download plan as markdown file
             st.download_button(
                 label="📥 Download Travel Plan (Markdown)",
                 data=res["result"],
@@ -595,4 +594,4 @@ if __name__ == "__main__":
             "https://images.unsplash.com/photo-1488646953014-85cb44e25828?"
             "q=80&w=1200&auto=format&fit=crop"
         )
-        st.image(travel_photo_url, width=340)
+        st.image(travel_photo_url, width=420)
