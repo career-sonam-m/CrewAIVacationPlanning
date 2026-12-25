@@ -20,7 +20,7 @@ import streamlit as st
 from langchain_openai import ChatOpenAI
 
 # CrewAI multi-agent framework
-from crewai import Agent, Task, Crew, Process
+from crewai import Agent, Task, Crew, Process, LLM
 
 # CrewAI custom tool support
 try:
@@ -816,7 +816,11 @@ def run_vacation_planner(vacation_goal, dates, family_size, preferences, api_key
     # Direct LLM for fast pre-flight calls (no Crew overhead)
     request_timeout = float(os.getenv("OPENAI_REQUEST_TIMEOUT_SECONDS", "60"))
     llm_direct = ChatOpenAI(model=model_name, temperature=temperature, request_timeout=request_timeout)
-    llm = ChatOpenAI(model=model_name, temperature=temperature, request_timeout=request_timeout)
+    crew_llm = LLM(
+        model=f"openai/{model_name}",
+        temperature=temperature,
+        timeout=request_timeout,
+    )
 
     # Initialize Tavily web search tool (optional — agents fall back to LLM knowledge if not provided)
     web_search_tool = create_web_search_tool(tavily_api_key)
@@ -958,7 +962,7 @@ def run_vacation_planner(vacation_goal, dates, family_size, preferences, api_key
                 "when making recommendations — solo travelers get different suggestions than families with kids."
             ),
             tools=search_tools,
-            llm=llm,
+            llm=crew_llm,
             verbose=False,
             allow_delegation=False,
             max_iter=default_max_iter,
@@ -977,7 +981,7 @@ def run_vacation_planner(vacation_goal, dates, family_size, preferences, api_key
                 "You understand that families with children need slower pacing and rest breaks, while adult-only "
                 "travelers can handle more packed itineraries. You always factor in travel time between locations."
             ),
-            llm=llm,
+            llm=crew_llm,
             verbose=False,
             allow_delegation=False,
             max_iter=default_max_iter,
@@ -998,7 +1002,7 @@ def run_vacation_planner(vacation_goal, dates, family_size, preferences, api_key
                 "Use the Trip Budget Calculator tool once to perform the itemized budget calculation."
             ),
             tools=financial_tools,
-            llm=llm,
+            llm=crew_llm,
             verbose=False,
             allow_delegation=False,
             max_iter=default_max_iter,
@@ -1018,7 +1022,7 @@ def run_vacation_planner(vacation_goal, dates, family_size, preferences, api_key
                 "and format the final deliverable for easy sharing with travelers."
             ),
             tools=[],
-            llm=llm,
+            llm=crew_llm,
             verbose=False,
             allow_delegation=False,
             max_iter=default_max_iter,
@@ -1199,7 +1203,6 @@ def run_vacation_planner(vacation_goal, dates, family_size, preferences, api_key
             agents=[research_agent, itinerary_agent, financial_agent, coordination_agent],
             tasks=[research_task, itinerary_task, budget_task, coordination_task],
             process=Process.sequential,
-            llm=llm,
             cache=True,
             memory=False,
             verbose=False,

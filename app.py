@@ -382,7 +382,7 @@ if __name__ == "__main__":
     with col1:
         # Show invalid country error
         if st.session_state.get("validation_state") == "INVALID_COUNTRY":
-            st.error(f"⚠️ **Invalid destination detected.**\n\n{st.session_state.get('validation_message', '')}\n\nPlease correct the destination in the Vacation Goal field and try again.")
+            st.error("⚠️ **Destination mismatch.** Check the country and cities in your Vacation Goal, then try again.")
 
         # Show city clarification prompt
         elif st.session_state.get("validation_state") == "NEEDS_CITY":
