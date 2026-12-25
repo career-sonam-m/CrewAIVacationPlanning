@@ -316,7 +316,7 @@ def render_authoritative_budget(budget: dict, attraction_costs: list[dict], curr
         f"- **Miscellaneous:** {symbol}{budget['misc']:,.2f}",
         f"- **Subtotal:** {symbol}{budget['subtotal']:,.2f}",
         f"- **Contingency ({budget['contingency_pct']:g}%):** {symbol}{budget['contingency_amt']:,.2f}",
-        f"- **Final estimated budget:** **{symbol}{budget['grand_total']:,.2f}**",
+        f"### Final estimated budget: **{symbol}{budget['grand_total']:,.2f}**",
         f"- **Per person:** {symbol}{budget['per_person']:,.2f}",
     ])
     return "\n".join(lines)
@@ -369,7 +369,7 @@ def replace_final_total_section(text: str, budget: dict) -> str:
     )
     replacement = (
         "## Final Total Estimated Cost\n\n"
-        f"**Final Estimated Budget: {budget['currency_symbol']}{budget['grand_total']:,.2f}**"
+        f"### **Final Estimated Budget: {budget['currency_symbol']}{budget['grand_total']:,.2f}**"
     )
     if heading.search(text):
         return heading.sub(replacement + "\n\n", text, count=1).strip()

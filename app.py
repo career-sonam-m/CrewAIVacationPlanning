@@ -503,6 +503,11 @@ if __name__ == "__main__":
             if res.get("extracted_budget"):
                 eb = res["extracted_budget"]
                 for warning in eb.get("budget_consistency_warnings", []):
+                    if (
+                        isinstance(warning, str)
+                        and warning.startswith("Activities total was corrected from ")
+                    ):
+                        continue
                     st.warning(warning)
 
             # Render risk notes and saving tips as separate, styled sections.
