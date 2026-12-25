@@ -178,6 +178,7 @@ def normalize_extracted_budget(
         "food_ppd",
         "activities",
         "transport",
+        "misc",
     )
     normalized = dict(extracted_budget)
 
@@ -224,11 +225,6 @@ def normalize_extracted_budget(
         normalized["attraction_costs"] = normalized_costs
         if normalized_costs:
             attraction_total = round(sum(item["total_cost"] for item in normalized_costs), 2)
-            if abs(normalized["activities"] - attraction_total) > 0.01:
-                normalized.setdefault("budget_consistency_warnings", []).append(
-                    f"Activities total was corrected from {normalized['activities']:.2f} "
-                    f"to the listed attraction total of {attraction_total:.2f}."
-                )
             normalized["activities"] = attraction_total
             normalized["attraction_costs"] = normalized_costs
             if len(normalized_costs) != 10:
@@ -281,6 +277,7 @@ def validate_and_recompute_budget(
         food_ppd=normalized["food_ppd"],
         activities=normalized["activities"],
         transport=normalized["transport"],
+        misc=normalized["misc"],
         contingency_pct=normalized["contingency_pct"],
         currency_symbol=currency_symbol,
     )
@@ -316,6 +313,7 @@ def render_authoritative_budget(budget: dict, attraction_costs: list[dict], curr
     lines.extend([
         f"- **Activities total:** {symbol}{budget['activities']:,.2f}",
         f"- **Local transport:** {symbol}{budget['transport']:,.2f}",
+        f"- **Miscellaneous:** {symbol}{budget['misc']:,.2f}",
         f"- **Subtotal:** {symbol}{budget['subtotal']:,.2f}",
         f"- **Contingency ({budget['contingency_pct']:g}%):** {symbol}{budget['contingency_amt']:,.2f}",
         f"- **Final estimated budget:** **{symbol}{budget['grand_total']:,.2f}**",
@@ -1092,7 +1090,7 @@ def run_vacation_planner(vacation_goal, dates, family_size, preferences, api_key
     cache_file = None
     if cache_dir:
         m = hashlib.sha256()
-        m.update(b"vacation-planner-cache-v4")
+        m.update(b"vacation-planner-cache-v5")
         m.update(str(vacation_goal).encode("utf-8"))
         m.update(str(dates).encode("utf-8"))
         m.update(str(family_size).encode("utf-8"))
@@ -1497,7 +1495,8 @@ def run_vacation_planner(vacation_goal, dates, family_size, preferences, api_key
                 "- Use attraction ticket prices from research for the specific party composition. The cost for each "
                 "attraction must be a total for the whole party. The activity total must equal the sum of the ten "
                 "attraction totals listed in the final plan. Do not add unexplained costs.\n"
-                "- Estimate local transport costs for the trip duration.\n\n"
+                "- Estimate local transport costs for the trip duration. Include miscellaneous expenses only when "
+                "they are relevant to the stated preferences; otherwise use zero.\n\n"
                 "GRAND TOTAL:\n"
                 "- Use the budget calculator result for the subtotal, contingency and grand total.\n"
                 "- Show minimum and maximum range.\n"
@@ -1508,7 +1507,7 @@ def run_vacation_planner(vacation_goal, dates, family_size, preferences, api_key
             ),
             expected_output=(
                 f"An itemized budget breakdown in {detected_currency} covering flights, accommodation, "
-                "food, activities, and transport with explicit calculations, subtotal, 12% contingency, "
+                "food, activities, transport, and miscellaneous expenses with explicit calculations, subtotal, 12% contingency, "
                 "and a prominently displayed grand total with min/max range."
             ),
             agent=financial_agent,
@@ -1531,6 +1530,7 @@ def run_vacation_planner(vacation_goal, dates, family_size, preferences, api_key
                 "   - Local transport (total for entire trip)\n"
                 "   - Food (total for entire trip)\n"
                 "   - Activities and attractions\n"
+                "   - Miscellaneous expenses, if any\n"
                 "   - Contingency fund (EXACTLY 12% of subtotal — must match the Financial Coordinator's figure)\n"
                 "3. Calculate: FINAL TOTAL = Sum of all above categories\n"
                 "4. Display prominently:\n"
@@ -1556,8 +1556,9 @@ def run_vacation_planner(vacation_goal, dates, family_size, preferences, api_key
                 "  Do not make up savings; use a sourced estimate or state that savings vary.\n"
                 "- Do not include a booking checklist or booking timeline section.\n"
                 "- RAW DATA EXPORT: At the very end of your response, output a strict JSON block enclosed in ```json ... ``` tags containing exactly these keys in local currency (costs as floats, text as strings, counts as integers):\n"
-                '  {"airline_name": "<airline only if sourced, otherwise null>", "flight_route": "<exact origin city/airport to destination city/airport>", "flight_pp": <round-trip fare PER PERSON>, "hotel_pn": <combined nightly cost for all rooms>, "food_ppd": <food cost PER PERSON PER DAY>, "attraction_costs": [{"name": "<attraction>", "description": "<short description>", "opening_note": "<official date-specific hours/source or explicitly unverified>", "total_cost": <total for all travelers>}], "activities": <MUST equal sum of exactly 10 attraction_costs.total_cost; no unexplained amount>, "transport": <total local transport cost>, "num_adults": <total adults>, "num_children": <total children>, "num_days": '
+                '  {"airline_name": "<airline only if sourced, otherwise null>", "flight_route": "<exact origin city/airport to destination city/airport>", "flight_pp": <round-trip fare PER PERSON>, "hotel_pn": <combined nightly cost for all rooms>, "food_ppd": <food cost PER PERSON PER DAY>, "attraction_costs": [{"name": "<attraction>", "description": "<short description>", "opening_note": "<official date-specific hours/source or explicitly unverified>", "total_cost": <total for all travelers>}], "transport": <total local transport cost>, "misc": <optional other expenses or zero>, "num_adults": <total adults>, "num_children": <total children>, "num_days": '
                 f'<MUST be exactly {trip_num_days}, the trip duration given above — do not use any other number>, "contingency_pct": <the exact contingency percentage you used, e.g. 12.0>}}\n\n'
+                "The activities total is calculated in Python from attraction_costs; do not include a separate activities amount.\n"
                 "Format clearly for sharing with travelers. Ensure all monetary amounts use the correct currency symbol."
             ),
             expected_output=(

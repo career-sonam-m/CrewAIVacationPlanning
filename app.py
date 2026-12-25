@@ -23,6 +23,7 @@ from utils import (
     setup_safe_console_output,
     generate_default_demo_dates,
     extract_markdown_section,
+    describe_currency,
 )
 
 # Apply safe writer globally for Windows Unicode symbol handling
@@ -469,7 +470,7 @@ if __name__ == "__main__":
             # Travel metadata metrics
             m_col1, m_col2, m_col3 = st.columns(3)
             with m_col1:
-                st.metric("Destination Currency", res["currency"])
+                st.metric("Destination Currency", describe_currency(res["currency"]))
             with m_col2:
                 st.metric("Travel Dates", res["enhanced_dates"])
             with m_col3:
@@ -541,20 +542,23 @@ if __name__ == "__main__":
 
             # 4. Risk notes and contingencies
             if risk_section:
-                currency_used = escape(str(res.get("currency") or "destination currency"))
+                currency_used = escape(
+                    describe_currency(str(res.get("currency") or "destination currency"))
+                )
                 st.markdown(f"""
                     <div style="
                         background: linear-gradient(135deg, #fff7ed 0%, #ffedd5 100%);
                         border: 1px solid #fdba74;
                         border-left: 4px solid #f97316;
                         border-radius: 10px;
-                        padding: 18px 22px;
-                        margin-bottom: 18px;
+                        max-width: 850px;
+                        padding: 12px 16px;
+                        margin-bottom: 12px;
                     ">
-                        <div style="font-family:'Noto Sans',sans-serif; font-size:1rem; font-weight:700; color:#9a3412; margin-bottom:6px;">
+                        <div style="font-family:'Noto Sans',sans-serif; font-size:0.9rem; font-weight:700; color:#9a3412; margin-bottom:4px;">
                             ⚠️ Risk Notes and Contingencies
                         </div>
-                        <div style="font-family:'Noto Sans',sans-serif; font-size:0.85rem; color:#7c2d12; margin-bottom:10px;">
+                        <div style="font-family:'Noto Sans',sans-serif; font-size:0.78rem; color:#7c2d12; margin-bottom:6px;">
                             Currency used: <strong>{currency_used}</strong>
                         </div>
                 """, unsafe_allow_html=True)
@@ -569,10 +573,11 @@ if __name__ == "__main__":
                         border: 1px solid #86efac;
                         border-left: 4px solid #16a34a;
                         border-radius: 10px;
-                        padding: 18px 22px;
-                        margin-bottom: 18px;
+                        max-width: 850px;
+                        padding: 12px 16px;
+                        margin-bottom: 12px;
                     ">
-                        <div style="font-family:'Noto Sans',sans-serif; font-size:1rem; font-weight:700; color:#15803d; margin-bottom:10px;">
+                        <div style="font-family:'Noto Sans',sans-serif; font-size:0.9rem; font-weight:700; color:#15803d; margin-bottom:6px;">
                             💡 Money Saving Tips
                         </div>
                 """, unsafe_allow_html=True)

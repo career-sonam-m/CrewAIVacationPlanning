@@ -55,6 +55,14 @@ def get_currency_symbol(currency_str: str) -> str:
     return currency_str.strip()
 
 
+def describe_currency(currency_str: str) -> str:
+    """Append a readable currency name when a recognized code is available."""
+    currency_names = {"VND": "Vietnamese dong"}
+    match = re.match(r"\s*([A-Za-z]{3})\b", currency_str or "")
+    name = currency_names.get(match.group(1).upper()) if match else None
+    return f"{currency_str} — {name}" if name else currency_str
+
+
 def extract_markdown_section(markdown: str, title_pattern: str) -> tuple[str, str]:
     """Return a Markdown section body and the document with that section removed."""
     heading = re.compile(

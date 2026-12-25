@@ -15,9 +15,9 @@ An AI-assisted trip-planning app built with **Streamlit**, **CrewAI**, and **Ope
 - Prompts research to check attraction seasonality and date-specific/public-holiday opening hours; unconfirmed hours should be marked for verification.
 - If the generated budget contains fewer than 10 attraction costs, makes one targeted completion request for the missing distinct entries and validates the response before using it.
 - Reuses completed attraction entries from a local cache only when destination, dates, currency, and adult/child counts match; this avoids repeating the completion request without carrying estimates across different trip contexts.
-- Reconciles the activities total to the exported itemized attraction costs and renders budget totals from Python calculations, not the LLM's prose totals.
+- Derives the activities total from itemized attraction costs and renders budget totals from Python calculations, not redundant model totals.
 - Includes the underlying per-person/per-night input amounts with the calculated budget totals so the itemized budget renders consistently.
-- Calculates flight, lodging, food, activity, transport, subtotal, contingency, and per-person estimates in code.
+- Calculates flight, lodging, food, activity, transport, optional miscellaneous costs, subtotal, contingency, and per-person estimates in code.
 - Separates inclusive itinerary days from hotel nights. The departure date is not counted as a hotel night; this app uses a minimum of one hotel night.
 - Recomputes budget totals from the exported cost inputs and includes a flight-fare verification flag when a live fare was found.
 - Shows tracked web sources, a Google Flights search link, and a Markdown download.
