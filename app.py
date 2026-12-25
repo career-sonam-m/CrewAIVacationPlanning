@@ -180,13 +180,18 @@ if __name__ == "__main__":
                     box-shadow:0 8px 20px rgba(15,23,42,.14);">
             <div style="display:flex;align-items:center;justify-content:center;flex:0 0 54px;height:54px;
                         border-radius:14px;background:rgba(255,255,255,.14);font-size:30px;">🌴</div>
-            <div>
+            <div style="min-width:0;">
                 <div role="heading" aria-level="1"
                      style="color:#fff;font-size:1.8rem;line-height:1.2;font-weight:800;">Vacation Planner</div>
                 <p style="margin:5px 0 0;color:#e0f2fe;font-size:.98rem;line-height:1.45;">
                     Plan a trip around your goals, travel style, and budget—with CrewAI.
                 </p>
             </div>
+            <img
+                src="https://images.unsplash.com/photo-1488646953014-85cb44e25828?q=80&w=600&auto=format&fit=crop"
+                alt="Travel map and camera"
+                style="width:140px;height:96px;object-fit:cover;border-radius:12px;margin-left:auto;"
+            />
         </div>
         """,
         unsafe_allow_html=True,
@@ -209,8 +214,6 @@ if __name__ == "__main__":
             pass
 
     # Sidebar Configuration (left panel)
-    st.sidebar.image("https://images.unsplash.com/photo-1507525428034-b723cf961d3e?q=80&w=400&auto=format&fit=crop", width="stretch")
-    
     # Use environment variables directly (hidden from UI)
     openai_api_key = default_openai_api_key
     tavily_api_key = default_tavily_api_key
@@ -245,13 +248,9 @@ if __name__ == "__main__":
     # Setup default dates
     default_demo_dates = generate_default_demo_dates()
 
-    # Plan parameters layout section
-    # Once a plan exists, show the form on top and the plan full-width below it
-    if "plan_result" in st.session_state:
-        col1 = st.container()
-        col2 = st.container()
-    else:
-        col1, col2 = st.columns([1.2, 1.7])
+    # Keep the form full-width so its two sections have room side by side.
+    col1 = st.container()
+    col2 = st.container()
 
     with col1:
         st.markdown(
@@ -267,67 +266,69 @@ if __name__ == "__main__":
             st.warning("OpenAI API key not found. The 'Generate Vacation Plan' button requires an API key to run the planner.")
         
         with st.form("planning_form"):
-            st.markdown("#### 1. Your trip vision")
-            st.caption("Tell us what you want to experience and what we should prioritize or avoid.")
+            vision_col, logistics_col = st.columns(2)
 
-            vacation_goal_input = st.text_area(
-                "Vacation Goal & Experiences",
-                value="Plan a 7-day family vacation focusing on Rome, Florence, and Venice.",
-                placeholder="e.g. Explore historical landmarks, local cuisine, and anime shops",
-                help="Describe the trip you want: destinations, experiences, and any must-do activities.",
-                height=110,
-            )
-
-            preferences = st.text_area(
-                "Preferences & Constraints",
-                value="Moderate budget, kid-friendly activities, avoid long overnight travel, prefer central accommodations",
-                placeholder="e.g. Budget-friendly, relaxed pace, food focus, close to train stations",
-                help="Share budget, pace, accessibility or dietary needs, and anything you want to avoid.",
-                height=100,
-            )
-
-            st.markdown("---")
-            st.markdown("#### 2. Trip logistics")
-
-            origin_city = st.text_input(
-                "🛫 Source / Departure Location",
-                value="New Delhi, India (DEL)",
-                placeholder="e.g. New Delhi, India OR New York (JFK)",
-                help="Departure airport/city for flight route and airfare calculation."
-            )
-            destination_city = st.text_input(
-                "🛬 Target Destination",
-                value="Rome, Italy",
-                placeholder="e.g. Helsinki, Finland or Helsinki (HEL)",
-                help="Enter the arrival city and country (or airport code) for accurate flight searches; a country alone is not specific enough."
-            )
-
-            # Travel Dates selection
-            use_custom_date = st.checkbox("Use custom date description (e.g. 'a week during summer break')", value=False)
-            
-            if use_custom_date:
-                dates = st.text_input("Travel Dates / Period", value=default_demo_dates)
-            else:
-                dates_input = st.date_input(
-                    "Select Travel Dates",
-                    value=(datetime.now() + timedelta(days=90), datetime.now() + timedelta(days=105)),
-                    min_value=datetime.now()
+            with vision_col:
+                st.markdown("#### Your trip vision")
+                st.caption("What do you want to experience? What should we prioritize or avoid?")
+                vacation_goal_input = st.text_area(
+                    "Vacation Goal & Experiences",
+                    value="Plan a 7-day family vacation focusing on Rome, Florence, and Venice.",
+                    placeholder="e.g. Explore historical landmarks, local cuisine, and anime shops",
+                    help="Describe the trip you want: destinations, experiences, and any must-do activities.",
+                    height=110,
                 )
-                
-                if isinstance(dates_input, tuple) and len(dates_input) == 2:
-                    start_d, end_d = dates_input
-                    dates = f"{start_d.strftime('%Y-%m-%d')} to {end_d.strftime('%Y-%m-%d')}"
-                elif isinstance(dates_input, tuple) and len(dates_input) == 1:
-                    dates = dates_input[0].strftime('%Y-%m-%d')
+                preferences = st.text_area(
+                    "Preferences & Constraints",
+                    value="Moderate budget, kid-friendly activities, avoid long overnight travel, prefer central accommodations",
+                    placeholder="e.g. Budget-friendly, relaxed pace, food focus, close to train stations",
+                    help="Share budget, pace, accessibility or dietary needs, and anything you want to avoid.",
+                    height=100,
+                )
+
+            with logistics_col:
+                st.markdown("#### Trip logistics")
+                st.caption("Set your route, dates, and travel party.")
+                origin_city = st.text_input(
+                    "🛫 Source / Departure Location",
+                    value="New Delhi, India (DEL)",
+                    placeholder="e.g. New Delhi, India OR New York (JFK)",
+                    help="Departure airport/city for flight route and airfare calculation."
+                )
+                destination_city = st.text_input(
+                    "🛬 Target Destination",
+                    value="Rome, Italy",
+                    placeholder="e.g. Helsinki, Finland or Helsinki (HEL)",
+                    help="Enter the arrival city and country (or airport code) for accurate flight searches; a country alone is not specific enough."
+                )
+
+                use_custom_date = st.checkbox(
+                    "Use custom date description (e.g. 'a week during summer break')",
+                    value=False,
+                )
+
+                if use_custom_date:
+                    dates = st.text_input("Travel Dates / Period", value=default_demo_dates)
                 else:
-                    dates = dates_input.strftime('%Y-%m-%d') if dates_input else default_demo_dates
-            
-            # Traveler Composition (dynamic input)
-            family_size = st.text_input(
-                "Travel Party Size & Composition",
-                value="2 adults, 2 children (ages 8 and 5)",
-                placeholder="e.g. 1 adult OR 2 adults, 2 kids ages 10 and 6"
-            )
+                    dates_input = st.date_input(
+                        "Select Travel Dates",
+                        value=(datetime.now() + timedelta(days=90), datetime.now() + timedelta(days=105)),
+                        min_value=datetime.now()
+                    )
+
+                    if isinstance(dates_input, tuple) and len(dates_input) == 2:
+                        start_d, end_d = dates_input
+                        dates = f"{start_d.strftime('%Y-%m-%d')} to {end_d.strftime('%Y-%m-%d')}"
+                    elif isinstance(dates_input, tuple) and len(dates_input) == 1:
+                        dates = dates_input[0].strftime('%Y-%m-%d')
+                    else:
+                        dates = dates_input.strftime('%Y-%m-%d') if dates_input else default_demo_dates
+
+                family_size = st.text_input(
+                    "Travel Party Size & Composition",
+                    value="2 adults, 2 children (ages 8 and 5)",
+                    placeholder="e.g. 1 adult OR 2 adults, 2 kids ages 10 and 6"
+                )
 
             submit_btn = st.form_submit_button("🚀 Generate Vacation Plan", type="primary", use_container_width=True)
 
@@ -442,9 +443,16 @@ if __name__ == "__main__":
                 except Exception as e:
                     st.error(f"An error occurred while running the planner: {e}")
 
-    # Render results on the right column if they exist in state
+    # Render results below the full-width planning form.
     with col2:
-        st.markdown(render_section_header("Generated Travel Plan", icon="🗺️", subtitle="Results & recommendations"), unsafe_allow_html=True)
+        st.markdown(
+            render_section_header(
+                "Your Travel Plan",
+                icon="🗺️",
+                subtitle="Your itinerary, recommendations, and budget.",
+            ),
+            unsafe_allow_html=True,
+        )
         
         if "plan_result" in st.session_state:
             res = st.session_state.plan_result
@@ -577,5 +585,5 @@ if __name__ == "__main__":
                 mime="text/markdown"
             )
         else:
-            st.info("👈 Enter specifications and click 'Generate Vacation Plan' or click 'Run Default Demo' to begin.")
-            st.image("https://images.unsplash.com/photo-1488646953014-85cb44e25828?q=80&w=600&auto=format&fit=crop", use_container_width=True)
+            st.info("Your personalized plan will appear here after you submit the trip details above.")
+            st.caption("Or select “Run Default Demo” in Quick Actions to preview a sample plan.")
