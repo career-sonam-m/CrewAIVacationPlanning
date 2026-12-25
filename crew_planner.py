@@ -66,6 +66,9 @@ def retry_llm_invoke(llm, prompt: str, description: str = "OpenAI request"):
 # Core Calculation Engine (for agent and fallback tools)
 # ---------------------------------------------------------------------------
 
+PLANNER_CONTINGENCY_PCT = 12.0
+
+
 def calculate_trip_budget(
     num_adults: int,
     num_children: int,
@@ -77,7 +80,7 @@ def calculate_trip_budget(
     activities: float = 0.0,
     transport: float = 0.0,
     misc: float = 0.0,
-    contingency_pct: float = 12.0,
+    contingency_pct: float = PLANNER_CONTINGENCY_PCT,
     currency_symbol: str = "₹"
 ) -> dict:
     """Core mathematical engine for calculating itemized trip budgets."""
@@ -193,10 +196,7 @@ def normalize_extracted_budget(
     normalized["num_children"] = max(0, int(num_children))
     normalized["num_days"] = max(1, int(num_days))
     normalized["hotel_nights"] = max(1, int(hotel_nights if hotel_nights is not None else num_days - 1))
-    try:
-        normalized["contingency_pct"] = round(max(0.0, float(normalized.get("contingency_pct", 12.0))), 2)
-    except (TypeError, ValueError):
-        normalized["contingency_pct"] = 12.0
+    normalized["contingency_pct"] = PLANNER_CONTINGENCY_PCT
 
     normalized["airline_name"] = str(normalized.get("airline_name") or "").strip()
     normalized["flight_route"] = str(normalized.get("flight_route") or "").strip()
@@ -567,7 +567,10 @@ class TripCostInput(BaseModel):
     activities: float = Field(default=0.0, description="Total cost for all tickets, tours, and activities")
     transport: float = Field(default=0.0, description="Total local transport cost (taxi, train, transit) for entire trip")
     misc: float = Field(default=0.0, description="Optional extra or shopping budget")
-    contingency_pct: float = Field(default=12.0, description="Contingency buffer percentage (5-20%)")
+    contingency_pct: float = Field(
+        default=PLANNER_CONTINGENCY_PCT,
+        description="Planner contingency buffer percentage (fixed at 12%)",
+    )
     currency_symbol: str = Field(default="₹", description="Currency symbol (e.g. $, €, ¥, ₹)")
     flights: float = Field(default=0.0, description="Deprecated. Alias for flight_pp. Do not use.")
     flight_route: str = Field(default="", description="Deprecated. Do not use.")
@@ -929,7 +932,7 @@ def lookup_flight_fare(llm, origin_city, destination_city, dates, currency, sear
         fare = float(amount) if round_trip else float(amount) * 2
         rate = 1.0
         if src_code != target_code:
-            rate = _get_exchange_rate(src_code, target_code)
+            rate = get_exchange_rate(src_code, target_code)
             if not rate:
                 return None
         basis = (
@@ -949,7 +952,7 @@ def lookup_flight_fare(llm, origin_city, destination_city, dates, currency, sear
     return None
 
 
-def _get_exchange_rate(from_code, to_code):
+def get_exchange_rate(from_code, to_code):
     """Fetch a live exchange rate (no API key needed). Returns None if unavailable."""
     try:
         import urllib.request
@@ -1027,7 +1030,7 @@ def lookup_cost_benchmark(llm, key, destination_city, dates, currency, search_to
             return None
         rate = 1.0
         if src_code != target_code:
-            rate = _get_exchange_rate(src_code, target_code)
+            rate = get_exchange_rate(src_code, target_code)
             if not rate:
                 return None
         basis = f"{src_code} {amount:,.2f} quoted" + (
@@ -1557,8 +1560,9 @@ def run_vacation_planner(vacation_goal, dates, family_size, preferences, api_key
                 "- Do not include a booking checklist or booking timeline section.\n"
                 "- RAW DATA EXPORT: At the very end of your response, output a strict JSON block enclosed in ```json ... ``` tags containing exactly these keys in local currency (costs as floats, text as strings, counts as integers):\n"
                 '  {"airline_name": "<airline only if sourced, otherwise null>", "flight_route": "<exact origin city/airport to destination city/airport>", "flight_pp": <round-trip fare PER PERSON>, "hotel_pn": <combined nightly cost for all rooms>, "food_ppd": <food cost PER PERSON PER DAY>, "attraction_costs": [{"name": "<attraction>", "description": "<short description>", "opening_note": "<official date-specific hours/source or explicitly unverified>", "total_cost": <total for all travelers>}], "transport": <total local transport cost>, "misc": <optional other expenses or zero>, "num_adults": <total adults>, "num_children": <total children>, "num_days": '
-                f'<MUST be exactly {trip_num_days}, the trip duration given above — do not use any other number>, "contingency_pct": <the exact contingency percentage you used, e.g. 12.0>}}\n\n'
-                "The activities total is calculated in Python from attraction_costs; do not include a separate activities amount.\n"
+                f'<MUST be exactly {trip_num_days}, the trip duration given above — do not use any other number>}}\n\n'
+                "Python derives the activities total from attraction_costs and applies the fixed 12% contingency; "
+                "do not include either as a separate value.\n"
                 "Format clearly for sharing with travelers. Ensure all monetary amounts use the correct currency symbol."
             ),
             expected_output=(

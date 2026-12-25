@@ -18,6 +18,7 @@ An AI-assisted trip-planning app built with **Streamlit**, **CrewAI**, and **Ope
 - Derives the activities total from itemized attraction costs and renders budget totals from Python calculations, not redundant model totals.
 - Includes the underlying per-person/per-night input amounts with the calculated budget totals so the itemized budget renders consistently.
 - Calculates flight, lodging, food, activity, transport, optional miscellaneous costs, subtotal, contingency, and per-person estimates in code.
+- Converts the calculated grand total to common currencies such as INR, USD, EUR, and GBP using the latest available exchange-rate API data, with a manual refresh option.
 - Separates inclusive itinerary days from hotel nights. The departure date is not counted as a hotel night; this app uses a minimum of one hotel night.
 - Recomputes budget totals from the exported cost inputs and includes a flight-fare verification flag when a live fare was found.
 - Shows tracked web sources, a Google Flights search link, and a Markdown download.
@@ -30,7 +31,7 @@ This repository uses AI for planning and extraction, while keeping deterministic
 
 1. **Destination validation:** a direct OpenAI chat-model call returns one of `VALID`, `INVALID_COUNTRY`, or `NEEDS_CITY`. Unexpected responses are retried and ultimately treated as needing clarification.
 2. **Pre-flight enrichment:** an OpenAI call refines the trip goal and detects destination currency.
-3. **Live-data extraction:** Tavily search results (when configured) and Google Flights page data provide travel information. The model extracts stated prices and currencies; Python performs conversions and budget arithmetic.
+3. **Live-data extraction:** Tavily search results (when configured) and Google Flights page data provide travel information. The model extracts stated prices and currencies; Python performs conversions and budget arithmetic. The optional grand-total currency converter fetches exchange rates directly from a public API, without an LLM or Tavily call.
 4. **Multi-agent orchestration:** CrewAI coordinates four specialist roles:
    - **Research Specialist** — flights, lodging, transport, attractions, and source findings.
    - **Itinerary Planner** — a paced day-by-day schedule.
@@ -123,8 +124,10 @@ These settings can be placed in `.env` locally or configured as environment vari
 - Trip duration is the inclusive count of itinerary dates. For example, June 1 through June 7 is 7 itinerary days.
 - Hotel nights are calculated separately as the number of nights between check-in and departure; a minimum of one hotel night is used.
 - Food estimates use itinerary days; accommodation estimates use hotel nights.
+- The planner applies a fixed 12% contingency to the subtotal.
 - Flight prices are per person, round trip. A live fare, when found, supersedes the fare in the model's JSON output.
 - The displayed budget includes flight cost per traveler, hotel cost per night, and food cost per traveler per day, alongside recomputed totals.
+- The optional currency converter converts the calculated grand total using the latest available rate; rates are cached for five minutes and can be refreshed manually.
 - Flight lookups require a destination city and country or an airport code. A web result for other dates is shown as an estimate, not an exact-date verification; confirm availability with the carrier.
 - Cost values are normalized and totals are calculated by `calculate_trip_budget()`; treat the result as an estimate.
 

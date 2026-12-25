@@ -34,8 +34,30 @@ load_dotenv()
 from crew_planner import (
     validate_destination_quick,
     validate_travel_party_composition,
+    get_exchange_rate,
     run_vacation_planner
 )
+
+COMMON_CONVERSION_CURRENCIES = {
+    "INR — Indian rupee": "INR",
+    "USD — US dollar": "USD",
+    "EUR — Euro": "EUR",
+    "GBP — British pound": "GBP",
+    "CAD — Canadian dollar": "CAD",
+    "AUD — Australian dollar": "AUD",
+    "SGD — Singapore dollar": "SGD",
+    "AED — UAE dirham": "AED",
+    "JPY — Japanese yen": "JPY",
+    "CHF — Swiss franc": "CHF",
+    "NZD — New Zealand dollar": "NZD",
+    "CNY — Chinese yuan": "CNY",
+}
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def cached_exchange_rate(from_code: str, to_code: str) -> float | None:
+    return get_exchange_rate(from_code, to_code)
+
 
 # Streamlit Page UI
 # ----------------------
@@ -512,6 +534,65 @@ if __name__ == "__main__":
                 flags=re.IGNORECASE
             )
             st.markdown(display_text, unsafe_allow_html=False)
+
+            budget_data = res.get("extracted_budget")
+            programmatic_budget = (
+                budget_data.get("programmatic_budget", {})
+                if isinstance(budget_data, dict)
+                else {}
+            )
+            grand_total = programmatic_budget.get("grand_total")
+            source_currency_match = re.match(
+                r"\s*([A-Za-z]{3})\b",
+                str(res.get("currency") or ""),
+            )
+            if isinstance(grand_total, (int, float)):
+                st.markdown("#### Convert the estimated grand total")
+                if source_currency_match:
+                    source_code = source_currency_match.group(1).upper()
+                    selected_label = st.selectbox(
+                        "Display total in",
+                        options=list(COMMON_CONVERSION_CURRENCIES),
+                        index=0,
+                        key="budget_conversion_currency",
+                    )
+                    target_code = COMMON_CONVERSION_CURRENCIES[selected_label]
+                    source_symbol = str(res.get("currency_symbol") or source_code)
+                    source_precision = 0 if source_code in {"VND", "JPY"} else 2
+                    st.caption(
+                        f"Converting {source_symbol}{grand_total:,.{source_precision}f} "
+                        f"{source_code} to {target_code}"
+                    )
+                    if source_code == target_code:
+                        rate = 1.0
+                    else:
+                        if st.button(
+                            "Refresh exchange rate",
+                            key="refresh_budget_conversion_rate",
+                        ):
+                            cached_exchange_rate.clear()
+                        rate = cached_exchange_rate(source_code, target_code)
+
+                    if rate is None:
+                        st.info(
+                            f"Live exchange rate from {source_code} to {target_code} is unavailable. "
+                            "Please try again later."
+                        )
+                    else:
+                        converted_total = grand_total * rate
+                        target_precision = 0 if target_code in {"VND", "JPY"} else 2
+                        st.metric(
+                            f"Estimated total in {selected_label}",
+                            f"{converted_total:,.{target_precision}f} {target_code}",
+                        )
+                        st.caption(
+                            f"Latest available rate: 1 {source_code} = {rate:.6f} {target_code}. "
+                            "Rate lookups refresh every 5 minutes; confirm with your payment provider."
+                        )
+                else:
+                    st.info(
+                        "The destination currency code is unavailable, so the total cannot be converted."
+                    )
 
             # 3. Web Sources used by Tavily (only shown when Tavily was active)
             sources = res.get("sources", [])
