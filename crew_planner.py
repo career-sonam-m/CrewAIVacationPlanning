@@ -1054,6 +1054,38 @@ def lookup_cost_benchmarks(llm, destination_city, dates, currency, search_tool):
     return {k: r for k, r in zip(keys, results) if r}
 
 
+def lookup_preflight_market_data(
+    llm,
+    origin_city,
+    destination_city,
+    dates,
+    currency,
+    search_tool,
+):
+    """Run independent flight and cost research concurrently."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        fare_future = pool.submit(
+            lookup_flight_fare,
+            llm,
+            origin_city,
+            destination_city,
+            dates,
+            currency,
+            search_tool,
+        )
+        benchmarks_future = pool.submit(
+            lookup_cost_benchmarks,
+            llm,
+            destination_city,
+            dates,
+            currency,
+            search_tool,
+        )
+        return fare_future.result(), benchmarks_future.result()
+
+
 # ---------------------------------------------------------------------------
 # CrewAI Multi-Agent Vacation Planner
 # ---------------------------------------------------------------------------
@@ -1238,9 +1270,23 @@ def run_vacation_planner(vacation_goal, dates, family_size, preferences, api_key
 
         # Look up a live round-trip fare in the destination currency so agents don't guess it
         live_fare = None
+        cost_benchmarks = {}
         if has_explicit_flight_destination(destination_city):
-            live_fare = lookup_flight_fare(
-                llm_direct, origin_city, destination_city, enhanced_dates, detected_currency, web_search_tool
+            live_fare, cost_benchmarks = lookup_preflight_market_data(
+                llm_direct,
+                origin_city,
+                destination_city,
+                enhanced_dates,
+                detected_currency,
+                web_search_tool,
+            )
+        else:
+            cost_benchmarks = lookup_cost_benchmarks(
+                llm_direct,
+                destination_city,
+                enhanced_dates,
+                detected_currency,
+                web_search_tool,
             )
         flight_fare_line = ""
         if live_fare:
@@ -1261,9 +1307,6 @@ def run_vacation_planner(vacation_goal, dates, family_size, preferences, api_key
                 f"{detected_currency}; never copy amounts in any other currency (such as INR) from search results.\n"
             )
 
-        cost_benchmarks = lookup_cost_benchmarks(
-            llm_direct, destination_city, enhanced_dates, detected_currency, web_search_tool
-        )
         if cost_benchmarks:
             flight_fare_line += (
                 "LIVE PRICE BENCHMARKS (from web search, already in "

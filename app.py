@@ -59,6 +59,30 @@ def cached_exchange_rate(from_code: str, to_code: str) -> float | None:
     return get_exchange_rate(from_code, to_code)
 
 
+def render_card_heading(
+    icon: str,
+    title: str,
+    accent_color: str,
+    subtitle: str = "",
+) -> None:
+    subtitle_html = (
+        f'<div style="font-size:0.78rem;color:#64748b;margin-top:3px;">{escape(subtitle)}</div>'
+        if subtitle
+        else ""
+    )
+    st.markdown(
+        f"""
+        <div style="border-left:4px solid {accent_color};padding:2px 0 2px 10px;margin-bottom:12px;">
+            <div style="font-size:1rem;font-weight:700;color:#0f172a;">
+                {icon}&nbsp; {escape(title)}
+            </div>
+            {subtitle_html}
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
 # Streamlit Page UI
 # ----------------------
 
@@ -522,8 +546,12 @@ if __name__ == "__main__":
 
             plan_text = _escape_dollar_signs(plan_text)
 
-            tips_section, display_text = extract_markdown_section(
+            budget_section, display_text = extract_markdown_section(
                 plan_text,
+                r"Programmatically Recalculated Budget(?:\s+\(.*\))?",
+            )
+            tips_section, display_text = extract_markdown_section(
+                display_text,
                 r"Money Saving Tips",
             )
             risk_section, display_text = extract_markdown_section(
@@ -538,7 +566,96 @@ if __name__ == "__main__":
                 display_text,
                 flags=re.IGNORECASE
             )
-            st.markdown(display_text, unsafe_allow_html=False)
+            attractions_heading = re.search(
+                r"(?im)^#{1,6}\s*(?:[^\w\s]+\s*)?(?:Top\s*)?(?:10\s*)?"
+                r"Must-Visit Attractions(?:\s*\([^)]*\))?\s*$",
+                display_text,
+            )
+            itinerary_heading = re.search(
+                r"(?im)^#{1,6}\s*(?:[^\w\s]+\s*)?Day[- ]by[- ]Day Itinerary\s*$",
+                display_text,
+            )
+            section_headings = [
+                match for match in (attractions_heading, itinerary_heading) if match
+            ]
+            if section_headings:
+                first_section_start = min(match.start() for match in section_headings)
+                preceding_text = display_text[:first_section_start].strip()
+                sections_text = display_text[first_section_start:]
+                attractions_section, sections_text = extract_markdown_section(
+                    sections_text,
+                    r"(?:Top\s*)?(?:10\s*)?Must-Visit Attractions(?:\s*\([^)]*\))?",
+                )
+                itinerary_section, sections_text = extract_markdown_section(
+                    sections_text,
+                    r"Day[- ]by[- ]Day Itinerary",
+                )
+                if preceding_text:
+                    st.markdown(preceding_text, unsafe_allow_html=False)
+                if attractions_section and itinerary_section:
+                    attractions_column, itinerary_column = st.columns(2)
+                    with attractions_column:
+                        st.markdown(
+                            f"{attractions_heading.group(0)}\n\n{attractions_section}",
+                            unsafe_allow_html=False,
+                        )
+                    with itinerary_column:
+                        st.markdown(
+                            f"{itinerary_heading.group(0)}\n\n{itinerary_section}",
+                            unsafe_allow_html=False,
+                        )
+                elif attractions_section:
+                    st.markdown(
+                        f"{attractions_heading.group(0)}\n\n{attractions_section}",
+                        unsafe_allow_html=False,
+                    )
+                elif itinerary_section:
+                    st.markdown(
+                        f"{itinerary_heading.group(0)}\n\n{itinerary_section}",
+                        unsafe_allow_html=False,
+                    )
+                if sections_text.strip():
+                    st.markdown(sections_text, unsafe_allow_html=False)
+            else:
+                st.markdown(display_text, unsafe_allow_html=False)
+
+            budget_currency = describe_currency(
+                str(res.get("currency") or "destination currency")
+            )
+            card_sections = [
+                (
+                    "💰",
+                    "Programmatically Recalculated Budget",
+                    budget_currency,
+                    budget_section,
+                    "#2563eb",
+                ),
+                (
+                    "⚠️",
+                    "Risk Notes and Contingencies",
+                    f"Currency used: {budget_currency}",
+                    risk_section,
+                    "#f97316",
+                ),
+                (
+                    "💡",
+                    "Money Saving Tips",
+                    "",
+                    tips_section,
+                    "#16a34a",
+                ),
+            ]
+            card_sections = [section for section in card_sections if section[3]]
+            if card_sections:
+                card_columns = st.columns(len(card_sections))
+                for column, (icon, title, subtitle, content, accent_color) in zip(
+                    card_columns,
+                    card_sections,
+                ):
+                    with column:
+                        with st.container(border=True):
+                            render_card_heading(icon, title, accent_color, subtitle)
+                            st.markdown(content, unsafe_allow_html=False)
 
             budget_data = res.get("extracted_budget")
             programmatic_budget = (
@@ -625,50 +742,6 @@ if __name__ == "__main__":
 
                 sources_html += "</div>"
                 st.markdown(sources_html, unsafe_allow_html=True)
-
-            # 4. Risk notes and contingencies
-            if risk_section:
-                currency_used = escape(
-                    describe_currency(str(res.get("currency") or "destination currency"))
-                )
-                st.markdown(f"""
-                    <div style="
-                        background: linear-gradient(135deg, #fff7ed 0%, #ffedd5 100%);
-                        border: 1px solid #fdba74;
-                        border-left: 4px solid #f97316;
-                        border-radius: 10px;
-                        max-width: 850px;
-                        padding: 12px 16px;
-                        margin-bottom: 12px;
-                    ">
-                        <div style="font-family:'Noto Sans',sans-serif; font-size:0.9rem; font-weight:700; color:#9a3412; margin-bottom:4px;">
-                            ⚠️ Risk Notes and Contingencies
-                        </div>
-                        <div style="font-family:'Noto Sans',sans-serif; font-size:0.78rem; color:#7c2d12; margin-bottom:6px;">
-                            Currency used: <strong>{currency_used}</strong>
-                        </div>
-                """, unsafe_allow_html=True)
-                st.markdown(risk_section, unsafe_allow_html=False)
-                st.markdown("</div>", unsafe_allow_html=True)
-
-            # 5. Money Saving Tips at the bottom
-            if tips_section:
-                st.markdown("""
-                    <div style="
-                        background: linear-gradient(135deg, #f0fdf4 0%, #dcfce7 100%);
-                        border: 1px solid #86efac;
-                        border-left: 4px solid #16a34a;
-                        border-radius: 10px;
-                        max-width: 850px;
-                        padding: 12px 16px;
-                        margin-bottom: 12px;
-                    ">
-                        <div style="font-family:'Noto Sans',sans-serif; font-size:0.9rem; font-weight:700; color:#15803d; margin-bottom:6px;">
-                            💡 Money Saving Tips
-                        </div>
-                """, unsafe_allow_html=True)
-                st.markdown(tips_section)
-                st.markdown("</div>", unsafe_allow_html=True)
 
             # 6. Download plan as markdown file
             st.download_button(
