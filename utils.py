@@ -81,7 +81,11 @@ def validate_and_adjust_dates(date_str: str) -> str:
             separator = " to "
         elif " - " in date_str_clean:
             separator = " - "
-        elif "-" in date_str_clean and "to" not in date_str_clean:
+        elif (
+            "-" in date_str_clean
+            and "to" not in date_str_clean
+            and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date_str_clean)
+        ):
             parts = date_str_clean.split("-")
             if len(parts) > 2:  # Multiple dashes, likely date range
                 separator = "-"

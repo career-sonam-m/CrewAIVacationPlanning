@@ -11,10 +11,9 @@ Run this app using:
     streamlit run app.py
 """
 
-# Warning control
-import warnings
-warnings.filterwarnings('ignore')
 import os
+import re
+from html import escape
 from datetime import datetime, timedelta
 from dotenv import load_dotenv
 import streamlit as st
@@ -183,6 +182,18 @@ if __name__ == "__main__":
     default_openai_api_key = os.getenv("OPENAI_API_KEY", "")
     default_tavily_api_key = os.getenv("TAVILY_API_KEY", "")
 
+    # Streamlit Community Cloud exposes secrets through st.secrets.
+    if not default_openai_api_key:
+        try:
+            default_openai_api_key = st.secrets["OPENAI_API_KEY"]
+        except (KeyError, FileNotFoundError):
+            pass
+    if not default_tavily_api_key:
+        try:
+            default_tavily_api_key = st.secrets["TAVILY_API_KEY"]
+        except (KeyError, FileNotFoundError):
+            pass
+
     # Sidebar Configuration (left panel)
     st.sidebar.image("https://images.unsplash.com/photo-1507525428034-b723cf961d3e?q=80&w=400&auto=format&fit=crop", width="stretch")
     
@@ -261,7 +272,7 @@ if __name__ == "__main__":
             use_custom_date = st.checkbox("Use custom date description (e.g. 'a week during summer break')", value=False)
             
             if use_custom_date:
-                dates = st.text_input("Travel Dates / Period", value="June 15 to June 22, 2026")
+                dates = st.text_input("Travel Dates / Period", value=default_demo_dates)
             else:
                 dates_input = st.date_input(
                     "Select Travel Dates",
@@ -472,68 +483,13 @@ if __name__ == "__main__":
 
             # 1. Main Markdown Travel Plan (strip out the Money Saving Tips section to avoid duplication)
             display_text = plan_text.split(tips_marker)[0].strip() if tips_marker in plan_text else plan_text
-            # Ensure 'Must-Visit Attractions' lists have at least 10 items for better UX
-            def _ensure_min_attractions(text: str, min_items: int = 10) -> str:
-                import re as _re_ai
-                heading_variants = [r'Must-Visit Attractions', r'Must Visit Attractions', r'Must-Visit']
-                for hv in heading_variants:
-                    m = _re_ai.search(rf"(^|\n)#+\s*{hv}.*(\n|$)", text, _re_ai.IGNORECASE)
-                    if not m:
-                        # try a looser match without heading markers
-                        m2 = _re_ai.search(rf"({hv}):?\s*\n", text, _re_ai.IGNORECASE)
-                        if m2:
-                            start = m2.end()
-                        else:
-                            continue
-                    else:
-                        start = m.end()
-
-                    # Find the end of this section (next '##' or end of text)
-                    next_h = _re_ai.search(r"\n##\s", text[start:])
-                    end = start + (next_h.start() if next_h else len(text[start:]))
-                    section = text[start:end].strip()
-
-                    # Count list items (numbered or bullets)
-                    items = _re_ai.findall(r"^\s*(?:\d+\.|-|\*)\s+", section, _re_ai.MULTILINE)
-                    count = len(items)
-                    if count >= min_items:
-                        continue
-
-                    # Suggestions to append when the list is short
-                    suggestions = [
-                        "Pantheon — Historic temple and architectural marvel",
-                        "Trevi Fountain — Iconic Baroque fountain; toss a coin for luck",
-                        "Spanish Steps — Famous stairway and lively piazza"
-                    ]
-                    needed = min_items - count
-                    append_items = suggestions[:needed]
-
-                    # Build appended markdown list (continue numbering if numbered list used)
-                    # Determine if original used numbered list; if so, find last number
-                    numbered = _re_ai.search(r"(\d+)\.(?=[^\n]*$)", section)
-                    if numbered:
-                        # find max existing numbered index
-                        nums = [int(n) for n in _re_ai.findall(r"^(\d+)\.", section, _re_ai.MULTILINE)]
-                        start_idx = max(nums) + 1 if nums else 1
-                        new_lines = "\n" + "\n".join([f"{start_idx + i}. {s}" for i, s in enumerate(append_items)])
-                    else:
-                        new_lines = "\n" + "\n".join([f"- {s}" for s in append_items])
-
-                    # Insert the appended items before the section end
-                    text = text[:end] + new_lines + text[end:]
-
-                return text
-
-            # Replace plain markdown header '## Top Must-Visit Attractions' with our beautified HTML header
-            import re as _re_h
-            display_text = _re_h.sub(
+            display_text = re.sub(
                 r'(?m)^#{1,6}\s*Top\s*Must-Visit\s*Attractions\s*$',
-                render_section_header("Top Must-Visit Attractions", icon="📍", subtitle="Top sights to see"),
-                display_text
+                '## Top Must-Visit Attractions',
+                display_text,
+                flags=re.IGNORECASE
             )
-
-            display_text = _ensure_min_attractions(display_text, 10)
-            st.markdown(display_text, unsafe_allow_html=True)
+            st.markdown(display_text, unsafe_allow_html=False)
 
             # 2. Display dynamically calculated booking timeline (with ASAP corrections)
             booking_timeline_html = generate_booking_timeline(res["enhanced_dates"])
@@ -572,8 +528,8 @@ if __name__ == "__main__":
                 # Show each source as a single-line link with its URL subtitle (no grouping)
                 for s in sources:
                     label = s.get("title") or s.get("url")
-                    label_safe = str(label).replace("#", "").replace("*", "").replace("_", "").strip()
-                    url = s.get("url", "")
+                    label_safe = escape(str(label).strip())
+                    url = escape(str(s.get("url", "")).strip(), quote=True)
                     sources_html += (
                         f"<div style='margin-bottom:8px;'>"
                         f"<a href=\"{url}\" target=\"_blank\" rel=\"noopener\" style='font-weight:600;color:#0369a1;text-decoration:none;'>{label_safe}</a>"

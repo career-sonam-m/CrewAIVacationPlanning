@@ -1,63 +1,130 @@
 # 🌴 CrewAI Vacation Planner
 
-AI-powered vacation planner built with **CrewAI**, **OpenAI**, and **Streamlit**.
+An AI-assisted trip-planning app built with **Streamlit**, **CrewAI**, and **OpenAI**. It generates a destination-specific travel plan with an itinerary, research links, flight information, a locally priced budget, booking milestones, and money-saving suggestions.
 
-It creates personalized trip plans, day-by-day itineraries, local-currency budgets, booking timelines, and deep-linked flight searches using robust multi-agent orchestration.
+> **Important:** This app provides planning estimates, not booking, financial, or travel-advisory guarantees. Verify fares, opening hours, entry requirements, and prices with providers before making plans.
 
-## Features
-- **4-Agent CrewAI Workflow**: Research and itinerary/budget tasks are coordinated before the Trip Director assembles the plan.
-- **Live Price Lookups (no hardcoded prices)**: Round-trip flight fare and hotel, food, transport and attraction benchmarks come from Tavily web search. An LLM only extracts the quoted amount, and code handles one-way doubling and conversion into the destination currency using a live exchange rate (open.er-api.com). Results are injected into the agent prompts.
-- **Fare Verification Warning**: The Recommended Flight box shows a warning when the fare is not backed by a live search.
-- **Dynamic Google Flights Link**: Automatically parses your source city, destination, and selected travel dates to compile exact, live round-trip flight booking routes.
-- **Strict Budget Consistency**: Programmatic schema assertions to ensure per-person and total day metrics are perfectly matched.
+## What it does
 
-## Agents (crew_planner.py)
-- 🔍 **Research Specialist** — Real-time web search for flights, lodging, transport, & attractions.
-- 📅 **Itinerary Planner** — Day-by-day schedule logic.
-- 💰 **Financial Coordinator** — Itemized budgets in local currencies.
-- 📋 **Trip Director** — Consolidates coordinates into the final master plan.
+- Accepts departure and destination cities, travel dates, group composition, and preferences.
+- Validates the destination before starting the more expensive planning workflow.
+- Researches current travel options using Tavily (optional) and Google Flights page data where available.
+- Detects the destination currency and extracts quoted amounts from search results with an OpenAI model.
+- Produces a day-by-day itinerary and destination-specific attractions.
+- Calculates flight, lodging, food, activity, transport, subtotal, contingency, and per-person estimates in code.
+- Separates inclusive itinerary days from hotel nights. The departure date is not counted as a hotel night; this app uses a minimum of one hotel night.
+- Recomputes budget totals from the exported cost inputs and includes a flight-fare verification flag when a live fare was found.
+- Shows tracked web sources, a Google Flights search link, a booking timeline, and a Markdown download.
+- Uses bounded retries and configurable timeouts for external services; repeated destination-validation failures do not silently pass as valid.
+- Caches generated plans as JSON locally for a configurable time period.
 
-## Agent tools
-- 🌐 `TrackedTavilySearchTool` — Live Tavily web search with source URL tracking (optional; needs `TAVILY_API_KEY`).
-- 📊 `TripCostCalculatorTool` — Itemized budget calculator used once by the Financial Coordinator for category totals, subtotal, contingency, grand total, and per-person cost.
+## AI workflow and concepts
 
-## Project structure
-- [app.py](app.py): Clean, single-page Streamlit application.
-- [crew_planner.py](crew_planner.py): Self-contained agent orchestration and custom calculation math engines.
-- [utils.py](utils.py): Date validation and dynamic currency symbol parsers.
+This repository uses AI for planning and extraction, while keeping deterministic calculations in Python:
 
-## Setup
-1. Install dependencies:
+1. **Destination validation:** a direct OpenAI chat-model call returns one of `VALID`, `INVALID_COUNTRY`, or `NEEDS_CITY`. Unexpected responses are retried and ultimately treated as needing clarification.
+2. **Pre-flight enrichment:** an OpenAI call refines the trip goal and detects destination currency.
+3. **Live-data extraction:** Tavily search results (when configured) and Google Flights page data provide travel information. The model extracts stated prices and currencies; Python performs conversions and budget arithmetic.
+4. **Multi-agent orchestration:** CrewAI coordinates four specialist roles:
+   - **Research Specialist** — flights, lodging, transport, attractions, and source findings.
+   - **Itinerary Planner** — a paced day-by-day schedule.
+   - **Financial Coordinator** — chooses cost inputs and uses the budget calculator.
+   - **Trip Director** — assembles the final traveler-facing plan.
+5. **Programmatic verification:** Python parses the final JSON export, normalizes numeric inputs, applies a live flight fare when found, and recomputes totals. The LLM supplies recommendations and cost inputs; it is not trusted to perform final arithmetic.
+
+AI output and search snippets can be incomplete or incorrect. A “verified” flight fare means a fare was obtained by the configured live lookup; it is not a booking guarantee or a promise that the fare remains available.
+
+## Project files
+
+- [app.py](app.py) — Streamlit interface, session handling, and safe rendering of generated Markdown.
+- [crew_planner.py](crew_planner.py) — CrewAI agents/tasks, OpenAI calls, Tavily integration, retries, budget calculations, cache, and output parsing.
+- [utils.py](utils.py) — date handling, booking timeline, and currency-symbol helpers.
+- [tests/](tests/) — focused unit tests for date handling, budget logic, validation, parsing, and cache freshness.
+- [.streamlit/config.toml](.streamlit/config.toml) — Streamlit server and browser settings.
+
+## Requirements and local setup
+
+Use Python **3.10 or later**.
+
+1. Clone or download this repository.
+2. Create and activate a virtual environment.
+3. Install dependencies:
+
    ```bash
-   pip install -r requirements.txt
+   python -m pip install -r requirements.txt
    ```
-2. Create a `.env` file:
+
+4. Create a `.env` file in the project directory:
+
    ```env
-   OPENAI_API_KEY=your_openai_api_key_here
-   TAVILY_API_KEY=your_tavily_api_key_here
+   OPENAI_API_KEY=your_openai_api_key
+   TAVILY_API_KEY=your_tavily_api_key
    ```
-3. Run locally:
+
+   `TAVILY_API_KEY` is optional; without it, live Tavily research is unavailable and some prices may be unverified estimates.
+
+5. Start the app:
+
    ```bash
    streamlit run app.py
    ```
 
-## Optional settings
-Set these in `.env` to tune the planner:
+6. Run tests:
+
+   ```bash
+   python -m unittest discover -s tests -v
+   ```
+
+## Deploy and share with Streamlit Community Cloud
+
+1. Push the project to a GitHub repository.
+2. In [Streamlit Community Cloud](https://share.streamlit.io/), create a new app and select this repository, branch, and `app.py` as the entry point.
+3. Under **App settings → Secrets**, add:
+
+   ```toml
+   OPENAI_API_KEY = "your_openai_api_key"
+   TAVILY_API_KEY = "your_tavily_api_key"
+   ```
+
+   Tavily is optional. Do not commit credentials or upload `.env`.
+4. Deploy the app and share the generated Streamlit URL. Reboot the app after changing secrets or dependencies.
+
+The app's `.vacation_cache/` is local file-based storage. Streamlit Cloud instances can restart or be replaced, so this cache should be treated as temporary and not as persistent user data.
+
+## Configuration
+
+These settings can be placed in `.env` locally or configured as environment variables in the deployment environment. Defaults are the values used by the app.
 
 | Variable | Default | Description |
-|---|---|---|
-| `PLANNER_MODEL` | `gpt-4o-mini` | OpenAI model used by the agents |
-| `PLANNER_TEMPERATURE` | `0.0` | Model temperature |
-| `PLANNER_MAX_ITER` | `15` | Max iterations per agent |
-| `PLANNER_MAX_EXEC_TIME` | `300` | Max seconds per agent |
+|---|---:|---|
+| `OPENAI_API_KEY` | — | Required OpenAI API key; read from `.env` or Streamlit Secrets. |
+| `TAVILY_API_KEY` | — | Optional Tavily key for search and source citations. |
+| `PLANNER_MODEL` | `gpt-4o-mini` | OpenAI chat model used by the planner. |
+| `PLANNER_TEMPERATURE` | `0.0` | Model sampling temperature. |
+| `PLANNER_MAX_ITER` | `15` | Maximum CrewAI agent iterations. |
+| `PLANNER_MAX_EXEC_TIME` | `300` | Maximum execution seconds per agent. |
+| `OPENAI_REQUEST_TIMEOUT_SECONDS` | `60` | Timeout for each OpenAI request. |
+| `DESTINATION_VALIDATION_ATTEMPTS` | `2` | Attempts to obtain a recognized destination-validation result. |
+| `RETRY_MAX_ATTEMPTS` | `3` | Maximum attempts for retry-enabled external operations. |
+| `RETRY_DELAY_SECONDS` | `1` | Base retry delay; retries use an increasing delay. |
+| `GOOGLE_FLIGHTS_TIMEOUT_SECONDS` | `20` | Timeout for the Google Flights page lookup. |
+| `EXCHANGE_RATE_TIMEOUT_SECONDS` | `10` | Timeout for exchange-rate requests. |
+| `TAVILY_MAX_RESULTS` | `3` | Maximum general Tavily search results requested. |
+| `VACATION_CACHE_TTL_HOURS` | `24` | Lifetime of cached plans; set below zero to disable cache reuse. |
 
-The planner uses the injected live flight fare and cost benchmarks instead of asking agents to repeat those lookups. The Financial Coordinator calculates the budget once, and the Trip Director copies the resulting totals rather than recalculating them.
+## Budget and date conventions
 
-If a run stops at an iteration or time limit, it is reported as a failure and is not cached. The default limits are 15 iterations and 300 seconds per agent; only raise them if the run is making useful progress and needs more time.
+- Trip duration is the inclusive count of itinerary dates. For example, June 1 through June 7 is 7 itinerary days.
+- Hotel nights are calculated separately as the number of nights between check-in and departure; a minimum of one hotel night is used.
+- Food estimates use itinerary days; accommodation estimates use hotel nights.
+- Flight prices are per person, round trip. A live fare, when found, supersedes the fare in the model's JSON output.
+- Cost values are normalized and totals are calculated by `calculate_trip_budget()`; treat the result as an estimate.
 
-## Caching
-Results are cached as JSON in `.vacation_cache/`, keyed by the trip inputs (not the code version). Delete the JSON files there to force a fresh plan, especially after changing code.
+## Caching and troubleshooting
 
-## Notes
-- Live lookups need `TAVILY_API_KEY`. Without it, or if a lookup or exchange-rate call fails, the agents' own estimates are used and flagged as unverified.
-- Price benchmarks come from single search snippets, so treat them as indicative.
+- Plan JSON is stored under `.vacation_cache/` in the current working directory. Delete the cache files to force new planning.
+- A cached plan may contain older research until its TTL expires. Lower `VACATION_CACHE_TTL_HOURS` or remove the cache when you need refreshed results.
+- If an agent reaches its iteration or execution limit, the run is reported as failed and an incomplete plan is not cached.
+- OpenAI key/configuration errors are shown in the app. Tavily is optional; without it, some search-based estimates and citations will be unavailable.
+- Google Flights page parsing and public exchange-rate services are best-effort external lookups and can fail or change format. The app uses bounded timeouts and retries where supported.
+- Search results are indicative snippets. Always confirm important travel and price information directly with the source.

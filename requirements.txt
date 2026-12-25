@@ -1,5 +1,5 @@
 langchain-openai
-crewai==0.28.8
+crewai>=1.15,<2
 python-dotenv
-streamlit
+streamlit>=1.38,<2
 tavily-python

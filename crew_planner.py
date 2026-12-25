@@ -12,6 +12,7 @@ This module defines the CrewAI multi-agent system including:
 import os
 import hashlib
 import json
+import time
 from pathlib import Path
 from typing import Type
 from datetime import datetime
@@ -36,6 +37,30 @@ from pydantic import BaseModel, Field
 from utils import get_currency_symbol, validate_and_adjust_dates
 import re
 
+
+def retry_call(operation, *, attempts=None, delay_seconds=None, description="operation"):
+    """Run a bounded retry for transient network/model failures."""
+    attempts = attempts if attempts is not None else int(os.getenv("RETRY_MAX_ATTEMPTS", "3"))
+    delay_seconds = delay_seconds if delay_seconds is not None else float(os.getenv("RETRY_DELAY_SECONDS", "1"))
+    last_error = None
+    for attempt in range(1, max(1, attempts) + 1):
+        try:
+            return operation()
+        except Exception as exc:
+            last_error = exc
+            if attempt >= attempts:
+                break
+            time.sleep(delay_seconds * attempt)
+    raise RuntimeError(f"{description} failed after {attempts} attempts: {last_error}")
+
+
+def retry_llm_invoke(llm, prompt: str, description: str = "OpenAI request"):
+    """Invoke an OpenAI chat model with bounded retries."""
+    return retry_call(
+        lambda: llm.invoke(prompt),
+        description=description,
+    )
+
 # ---------------------------------------------------------------------------
 # Core Calculation Engine (for agent and fallback tools)
 # ---------------------------------------------------------------------------
@@ -47,6 +72,7 @@ def calculate_trip_budget(
     flight_pp: float,
     hotel_pn: float,
     food_ppd: float,
+    hotel_nights: int | None = None,
     activities: float = 0.0,
     transport: float = 0.0,
     misc: float = 0.0,
@@ -55,8 +81,10 @@ def calculate_trip_budget(
 ) -> dict:
     """Core mathematical engine for calculating itemized trip budgets."""
     total_travelers = max(1, num_adults + num_children)
+    num_days = max(1, int(num_days))
+    hotel_nights = num_days if hotel_nights is None else max(1, int(hotel_nights))
     flights_total = flight_pp * total_travelers
-    hotel_total = hotel_pn * num_days
+    hotel_total = hotel_pn * hotel_nights
     food_total = food_ppd * total_travelers * num_days
     subtotal = flights_total + hotel_total + food_total + activities + transport + misc
     contingency_amt = subtotal * (contingency_pct / 100.0)
@@ -68,6 +96,7 @@ def calculate_trip_budget(
         "num_adults": num_adults,
         "num_children": num_children,
         "num_days": num_days,
+        "hotel_nights": hotel_nights,
         "flights_total": flights_total,
         "hotel_total": hotel_total,
         "food_total": food_total,
@@ -83,6 +112,131 @@ def calculate_trip_budget(
     }
 
 
+def parse_travel_party(family_size: str) -> tuple[int, int]:
+    """Parse adult and child counts from common travel-party text."""
+    text = (family_size or "").lower()
+    adult_match = re.search(r"(\d+)\s*(?:adult|person|people|traveler|travellers)", text)
+    child_match = re.search(r"(\d+)\s*(?:child|children|kid|kids)", text)
+    adults = int(adult_match.group(1)) if adult_match else 0
+    children = int(child_match.group(1)) if child_match else 0
+    if adults == 0 and children == 0:
+        solo_match = re.search(r"\b(single|solo|1)\b", text)
+        adults = 1 if solo_match else 2
+    return max(0, adults), max(0, children)
+
+
+def normalize_extracted_budget(
+    extracted_budget: dict,
+    num_adults: int,
+    num_children: int,
+    num_days: int,
+    hotel_nights: int | None = None,
+) -> dict:
+    """Coerce exported budget fields to a usable, internally consistent shape."""
+    numeric_fields = (
+        "flight_pp",
+        "hotel_pn",
+        "food_ppd",
+        "activities",
+        "transport",
+    )
+    normalized = dict(extracted_budget)
+
+    for field in numeric_fields:
+        try:
+            value = float(normalized.get(field, 0.0))
+            normalized[field] = round(max(0.0, value), 2)
+        except (TypeError, ValueError):
+            normalized[field] = 0.0
+
+    normalized["num_adults"] = max(0, int(num_adults))
+    normalized["num_children"] = max(0, int(num_children))
+    normalized["num_days"] = max(1, int(num_days))
+    normalized["hotel_nights"] = max(1, int(hotel_nights if hotel_nights is not None else num_days - 1))
+    try:
+        normalized["contingency_pct"] = round(max(0.0, float(normalized.get("contingency_pct", 12.0))), 2)
+    except (TypeError, ValueError):
+        normalized["contingency_pct"] = 12.0
+
+    normalized["airline_name"] = str(normalized.get("airline_name") or "").strip()
+    normalized["flight_route"] = str(normalized.get("flight_route") or "").strip()
+    return normalized
+
+
+def validate_and_recompute_budget(
+    extracted_budget: dict,
+    num_adults: int,
+    num_children: int,
+    trip_num_days: int,
+    hotel_nights: int,
+    currency_symbol: str,
+    live_fare_pp: float | None = None,
+) -> tuple[dict, dict]:
+    """Normalize and recompute exported budget fields with the authoritative local engine."""
+    normalized = normalize_extracted_budget(
+        extracted_budget,
+        num_adults,
+        num_children,
+        trip_num_days,
+        hotel_nights,
+    )
+    if live_fare_pp is not None:
+        live_fare_pp = round(max(0.0, float(live_fare_pp)), 2)
+        if normalized["flight_pp"] != live_fare_pp:
+            normalized.setdefault("budget_consistency_warnings", []).append(
+                "The exported flight fare was replaced by the programmatically verified live fare."
+            )
+        normalized["flight_pp"] = live_fare_pp
+
+    calculated = calculate_trip_budget(
+        num_adults=normalized["num_adults"],
+        num_children=normalized["num_children"],
+        num_days=normalized["num_days"],
+        hotel_nights=normalized["hotel_nights"],
+        flight_pp=normalized["flight_pp"],
+        hotel_pn=normalized["hotel_pn"],
+        food_ppd=normalized["food_ppd"],
+        activities=normalized["activities"],
+        transport=normalized["transport"],
+        contingency_pct=normalized["contingency_pct"],
+        currency_symbol=currency_symbol,
+    )
+    normalized["programmatic_budget"] = calculated
+    normalized["budget_verified"] = True
+    normalized["grand_total"] = calculated["grand_total"]
+    normalized["per_person"] = calculated["per_person"]
+    normalized["subtotal"] = calculated["subtotal"]
+    normalized["contingency_amt"] = calculated["contingency_amt"]
+    normalized.setdefault("budget_consistency_warnings", [])
+    return normalized, calculated
+
+
+def extract_exported_budget(text: str) -> tuple[dict | None, str]:
+    """Extract the strict JSON export and remove it from rendered Markdown."""
+    match = re.search(r'```json\s*(\{.*?\})\s*```', text or "", re.DOTALL)
+    if not match:
+        return None, text or ""
+    try:
+        payload = json.loads(match.group(1))
+    except (json.JSONDecodeError, TypeError):
+        return None, text or ""
+    if not isinstance(payload, dict):
+        return None, text or ""
+    cleaned = (text or "").replace(match.group(0), "").strip()
+    return payload, cleaned
+
+
+def cache_file_is_fresh(cache_file: Path, ttl_hours: float) -> bool:
+    """Return whether a cache file is within the configured TTL."""
+    if ttl_hours < 0:
+        return False
+    try:
+        age_hours = (datetime.now().timestamp() - cache_file.stat().st_mtime) / 3600
+        return age_hours <= ttl_hours
+    except (FileNotFoundError, OSError):
+        return False
+
+
 # ---------------------------------------------------------------------------
 # CrewAI BaseTool Wrappers
 # ---------------------------------------------------------------------------
@@ -93,6 +247,7 @@ class TripCostInput(BaseModel):
     flight_pp: float = Field(default=0.0, description="Round-trip flight fare per person in local currency")
     hotel_pn: float = Field(default=0.0, description="Total room cost per night for all rooms in local currency")
     food_ppd: float = Field(default=0.0, description="Average daily food spend per person in local currency")
+    hotel_nights: int = Field(default=1, description="Number of hotel nights; normally trip days minus 1")
     num_adults: int = Field(default=2, description="Number of adult travelers")
     num_children: int = Field(default=0, description="Number of child travelers")
     activities: float = Field(default=0.0, description="Total cost for all tickets, tours, and activities")
@@ -124,6 +279,7 @@ class TripCostCalculatorTool(BaseTool):
         flight_pp: float = 0.0,
         hotel_pn: float = 0.0,
         food_ppd: float = 0.0,
+        hotel_nights: int = 1,
         num_adults: int = 2,
         num_children: int = 0,
         activities: float = 0.0,
@@ -147,6 +303,7 @@ class TripCostCalculatorTool(BaseTool):
             flight_pp=f_pp,
             hotel_pn=h_pn,
             food_ppd=food_ppd,
+            hotel_nights=hotel_nights,
             activities=activities,
             transport=transport,
             misc=misc,
@@ -159,7 +316,7 @@ class TripCostCalculatorTool(BaseTool):
             f"Travelers: {res['total_travelers']} ({res['num_adults']} adults, {res['num_children']} children)\n"
             f"Duration: {res['num_days']} days\n"
             f"Flights: {sym}{res['flights_total']:,.2f} ({sym}{f_pp:,.2f} x {res['total_travelers']} travelers)\n"
-            f"Accommodation: {sym}{res['hotel_total']:,.2f} ({sym}{h_pn:,.2f} x {res['num_days']} nights)\n"
+            f"Accommodation: {sym}{res['hotel_total']:,.2f} ({sym}{h_pn:,.2f} x {res['hotel_nights']} nights)\n"
             f"Food & Dining: {sym}{res['food_total']:,.2f} ({sym}{food_ppd:,.2f} x {res['total_travelers']}p x {res['num_days']}d)\n"
             f"Activities: {sym}{res['activities']:,.2f}\n"
             f"Transport: {sym}{res['transport']:,.2f}\n"
@@ -216,12 +373,15 @@ class TrackedTavilySearchTool(BaseTool):
             if is_flight_query:
                 try:
                     site_query = f"{query} site:makemytrip.com"
-                    site_resp = client.search(
-                        query=site_query,
-                        max_results=min(2, max_results),
-                        search_depth="basic",
-                        include_answer=True,
-                        include_raw_content=False,
+                    site_resp = retry_call(
+                        lambda: client.search(
+                            query=site_query,
+                            max_results=min(2, max_results),
+                            search_depth="basic",
+                            include_answer=True,
+                            include_raw_content=False,
+                        ),
+                        description="Tavily site-specific search",
                     )
                     # Prepend site-specific results into the returned results if available
                     response = site_resp
@@ -229,12 +389,15 @@ class TrackedTavilySearchTool(BaseTool):
                     response = None
 
             # Fallback to the general search (or supplement it)
-            general_resp = client.search(
-                query=query,
-                max_results=max_results,
-                search_depth="basic",
-                include_answer=True,
-                include_raw_content=False,
+            general_resp = retry_call(
+                lambda: client.search(
+                    query=query,
+                    max_results=max_results,
+                    search_depth="basic",
+                    include_answer=True,
+                    include_raw_content=False,
+                ),
+                description="Tavily general search",
             )
             # Merge site-specific results (if any) with general results, preferring site results
             if response and isinstance(response, dict):
@@ -307,7 +470,8 @@ def validate_destination_quick(vacation_goal, api_key):
     os.environ["OPENAI_API_KEY"] = api_key
     model_name = os.getenv("PLANNER_MODEL", "gpt-4o-mini")
     temperature = float(os.getenv("PLANNER_TEMPERATURE", "0.0"))
-    llm = ChatOpenAI(model=model_name, temperature=temperature)
+    request_timeout = float(os.getenv("OPENAI_REQUEST_TIMEOUT_SECONDS", "60"))
+    llm = ChatOpenAI(model=model_name, temperature=temperature, request_timeout=request_timeout)
 
     prompt = (
         "You are an expert geographer validator. Validate the vacation destination in this goal:\n"
@@ -325,20 +489,25 @@ def validate_destination_quick(vacation_goal, api_key):
         "- If no destination can be identified at all in the goal: return NEEDS_CITY"
     )
 
-    try:
-        response = llm.invoke(prompt)
-        result = response.content.strip()
+    validation_attempts = max(1, int(os.getenv("DESTINATION_VALIDATION_ATTEMPTS", "2")))
+    last_error = None
+    for attempt in range(validation_attempts):
+        try:
+            response = retry_llm_invoke(llm, prompt, "Destination validation")
+            result = str(getattr(response, "content", "")).strip()
 
-        if result.startswith("VALID"):
-            return ("VALID", result.replace("VALID:", "").strip())
-        elif result.startswith("INVALID_COUNTRY"):
-            return ("INVALID_COUNTRY", result.replace("INVALID_COUNTRY:", "").strip())
-        elif result.startswith("NEEDS_CITY"):
-            return ("NEEDS_CITY", result.replace("NEEDS_CITY:", "").strip())
-        else:
-            return ("VALID", "")
-    except Exception:
-        return ("VALID", "")
+            if result.startswith("VALID"):
+                return ("VALID", result.replace("VALID:", "").strip())
+            if result.startswith("INVALID_COUNTRY"):
+                return ("INVALID_COUNTRY", result.replace("INVALID_COUNTRY:", "").strip())
+            if result.startswith("NEEDS_CITY"):
+                return ("NEEDS_CITY", result.replace("NEEDS_CITY:", "").strip())
+            last_error = "The response did not match a supported validation status."
+        except Exception as exc:
+            last_error = str(exc)
+    if last_error:
+        return ("NEEDS_CITY", f"The destination could not be validated clearly: {last_error}")
+    return ("NEEDS_CITY", "Please specify a city or destination.")
 
 
 # ---------------------------------------------------------------------------
@@ -361,12 +530,13 @@ def _google_flights_fare(origin_city, destination_city, dates, currency):
     q = f"Flights from {clean(origin_city)} to {clean(destination_city)} on {parts[0]} roundtrip{ret}"
     url = f"https://www.google.com/travel/flights?q={urllib.parse.quote(q)}&curr={target_code}&hl=en"
     try:
+        google_timeout = float(os.getenv("GOOGLE_FLIGHTS_TIMEOUT_SECONDS", "20"))
         req = urllib.request.Request(url, headers={
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124 Safari/537.36",
             "Accept-Language": "en-US,en;q=0.9",
             "Cookie": "CONSENT=YES+; SOCS=CAI",
         })
-        with urllib.request.urlopen(req, timeout=20) as resp:
+        with urllib.request.urlopen(req, timeout=google_timeout) as resp:
             html = unescape(resp.read().decode("utf-8", "ignore"))
     except Exception:
         return None
@@ -428,7 +598,7 @@ def lookup_flight_fare(llm, origin_city, destination_city, dates, currency, sear
             '"currency_code": "<ISO code>", "trip_type": "one-way" or "round-trip"}\n\n'
             f"SEARCH RESULTS:\n{search_text[:8000]}"
         )
-        raw = llm.invoke(prompt).content
+        raw = retry_llm_invoke(llm, prompt, "Flight fare extraction").content
         found = re.search(r"\{.*\}", raw, re.DOTALL)
         data = json.loads(found.group(0)) if found else {}
         amount = data.get("amount")
@@ -467,8 +637,14 @@ def _get_exchange_rate(from_code, to_code):
     """Fetch a live exchange rate (no API key needed). Returns None if unavailable."""
     try:
         import urllib.request
-        with urllib.request.urlopen(f"https://open.er-api.com/v6/latest/{from_code}", timeout=8) as resp:
-            payload = json.loads(resp.read().decode("utf-8"))
+        timeout_seconds = float(os.getenv("EXCHANGE_RATE_TIMEOUT_SECONDS", "10"))
+        def fetch_rate():
+            with urllib.request.urlopen(
+                f"https://open.er-api.com/v6/latest/{from_code}",
+                timeout=timeout_seconds,
+            ) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        payload = retry_call(fetch_rate, description="Exchange-rate lookup")
         rate = payload.get("rates", {}).get(to_code)
         return float(rate) if rate else None
     except Exception:
@@ -522,7 +698,7 @@ def lookup_cost_benchmark(llm, key, destination_city, dates, currency, search_to
             'Return ONLY JSON: {"amount": <number or null>, "currency_code": "<ISO code>"}\n\n'
             f"SEARCH RESULTS:\n{search_text[:8000]}"
         )
-        raw = llm.invoke(prompt).content
+        raw = retry_llm_invoke(llm, prompt, "Cost benchmark extraction").content
         found = re.search(r"\{.*\}", raw, re.DOTALL)
         data = json.loads(found.group(0)) if found else {}
         amount = data.get("amount")
@@ -598,22 +774,33 @@ def run_vacation_planner(vacation_goal, dates, family_size, preferences, api_key
     cache_file = None
     if cache_dir:
         m = hashlib.sha256()
+        m.update(b"vacation-planner-cache-v2")
         m.update(str(vacation_goal).encode("utf-8"))
         m.update(str(dates).encode("utf-8"))
         m.update(str(family_size).encode("utf-8"))
         m.update(str(preferences).encode("utf-8"))
         m.update(str(origin_city).encode("utf-8"))
         m.update(str(destination_city).encode("utf-8"))
+        m.update(str(os.getenv("PLANNER_MODEL", "gpt-4o-mini")).encode("utf-8"))
+        m.update(str(os.getenv("PLANNER_TEMPERATURE", "0.0")).encode("utf-8"))
+        m.update(str(os.getenv("PLANNER_MAX_ITER", "15")).encode("utf-8"))
+        m.update(str(os.getenv("PLANNER_MAX_EXEC_TIME", "300")).encode("utf-8"))
         # include whether Tavily is available as it affects results
         m.update(b"tavily" if tavily_api_key else b"notavily")
         cache_key = m.hexdigest()
         cache_file = cache_dir / f"{cache_key}.json"
         if cache_file.exists():
             try:
-                with open(cache_file, "r", encoding="utf-8") as fh:
-                    cached = json.load(fh)
-                # Return cached result immediately to save time
-                return cached
+                cache_ttl_hours = float(os.getenv("VACATION_CACHE_TTL_HOURS", "24"))
+                if not cache_file_is_fresh(cache_file, cache_ttl_hours):
+                    cache_file.unlink(missing_ok=True)
+                    cache_file = None
+                    cache_key = None
+                else:
+                    with open(cache_file, "r", encoding="utf-8") as fh:
+                        cached = json.load(fh)
+                    # Return cached result immediately to save time
+                    return cached
             except Exception:
                 pass
 
@@ -627,8 +814,9 @@ def run_vacation_planner(vacation_goal, dates, family_size, preferences, api_key
     default_max_exec_time = int(os.getenv("PLANNER_MAX_EXEC_TIME", "300"))
 
     # Direct LLM for fast pre-flight calls (no Crew overhead)
-    llm_direct = ChatOpenAI(model=model_name, temperature=temperature)
-    llm = ChatOpenAI(model=model_name, temperature=temperature)
+    request_timeout = float(os.getenv("OPENAI_REQUEST_TIMEOUT_SECONDS", "60"))
+    llm_direct = ChatOpenAI(model=model_name, temperature=temperature, request_timeout=request_timeout)
+    llm = ChatOpenAI(model=model_name, temperature=temperature, request_timeout=request_timeout)
 
     # Initialize Tavily web search tool (optional — agents fall back to LLM knowledge if not provided)
     web_search_tool = create_web_search_tool(tavily_api_key)
@@ -663,7 +851,7 @@ def run_vacation_planner(vacation_goal, dates, family_size, preferences, api_key
                 "- New York / Disney USA -> CURRENCY: USD ($)\n"
                 "- India -> CURRENCY: INR (₹)"
             )
-            response = llm_direct.invoke(prompt_preflight)
+            response = retry_llm_invoke(llm_direct, prompt_preflight, "Pre-flight setup")
             res_text = response.content.strip()
 
             for line in res_text.split('\n'):
@@ -689,13 +877,17 @@ def run_vacation_planner(vacation_goal, dates, family_size, preferences, api_key
                 start_str, end_str = enhanced_dates.split(" to ")
                 start_dt = datetime.strptime(start_str.strip(), "%Y-%m-%d")
                 end_dt = datetime.strptime(end_str.strip(), "%Y-%m-%d")
-                trip_num_days = max(1, (end_dt - start_dt).days)
+                trip_num_days = max(1, (end_dt - start_dt).days + 1)
+            else:
+                trip_num_days = 1
         except Exception:
             pass
+        hotel_nights = max(1, trip_num_days - 1)
         trip_duration_line = (
             f"TRIP DURATION: exactly {trip_num_days} days. Use this EXACT number for every "
-            "day-based calculation (hotel nights, food days, itinerary days). Do NOT recount or "
-            "re-infer this from the dates or from any wording elsewhere in the goal text.\n"
+            f"itinerary and food-day calculation. HOTEL NIGHTS: exactly {hotel_nights} nights "
+            "(check-in through the night before departure). Do NOT use hotel nights as itinerary "
+            "day count or recount the duration from wording elsewhere.\n"
         )
 
         # Look up a live round-trip fare in the destination currency so agents don't guess it
@@ -925,7 +1117,8 @@ def run_vacation_planner(vacation_goal, dates, family_size, preferences, api_key
                 "5. Cite the available flight source; do not perform another fare search.\n\n"
                 "ACCOMMODATION:\n"
                 "- Based on party size, determine number of rooms required.\n"
-                "- Include the chosen nightly rate, room count and number of nights in the budget calculator inputs.\n\n"
+                f"- Include the chosen nightly rate, room count and exactly {hotel_nights} hotel nights "
+                "in the budget calculator inputs. Do not include the departure date as a hotel night.\n\n"
                 "FOOD & DINING:\n"
                 "- Estimate daily food spend per person from the live benchmark above when provided, otherwise "
                 "from search results for this destination's cost of living.\n"
@@ -985,7 +1178,7 @@ def run_vacation_planner(vacation_goal, dates, family_size, preferences, api_key
                 "  Include estimated saving amount in local currency where possible.\n"
                 "- DO NOT write any booking checklist or booking timeline section — that is handled separately.\n"
                 "- RAW DATA EXPORT: At the very end of your response, output a strict JSON block enclosed in ```json ... ``` tags containing exactly these keys in local currency (costs as floats, text as strings, counts as integers):\n"
-                '  {"airline_name": "<Specific recommended airline>", "flight_route": "<origin to destination>", "flight_pp": <round-trip flight cost PER PERSON (do NOT put total cost)>, "hotel_pn": <total accommodation cost DIVIDED BY num_days below, so hotel_pn * num_days equals the accommodation total you displayed>, "food_ppd": <food cost PER PERSON PER DAY, such that food_ppd * total travelers (adults + children) * num_days EXACTLY equals the Food total you displayed \u2014 do NOT put the per-day cost for the whole family here>, "activities": <total activities cost>, "transport": <total local transport cost>, "num_adults": <total adults>, "num_children": <total children>, "num_days": '
+                '  {"airline_name": "<Specific recommended airline>", "flight_route": "<origin to destination>", "flight_pp": <round-trip flight cost PER PERSON (do NOT put total cost)>, "hotel_pn": <one-room-equivalent nightly accommodation cost>, "food_ppd": <food cost PER PERSON PER DAY, such that food_ppd * total travelers (adults + children) * num_days EXACTLY equals the Food total you displayed \u2014 do NOT put the per-day cost for the whole family here>, "activities": <total activities cost>, "transport": <total local transport cost>, "num_adults": <total adults>, "num_children": <total children>, "num_days": '
                 f'<MUST be exactly {trip_num_days}, the trip duration given above — do not use any other number>, "contingency_pct": <the exact contingency percentage you used, e.g. 12.0>}}\n\n'
                 "Format clearly for sharing with travelers. Ensure all monetary amounts use the correct currency symbol."
             ),
@@ -1022,20 +1215,21 @@ def run_vacation_planner(vacation_goal, dates, family_size, preferences, api_key
                     "Try again; the incomplete result will not be cached."
                 )
             
-            # Extract JSON block from output
-            import re, json
-            match = re.search(r'```json\s*(\{.*?\})\s*```', result, re.DOTALL)
-            if match:
-                try:
-                    extracted_budget = json.loads(match.group(1))
-                    # Remove the JSON block from the final result string
-                    result = result.replace(match.group(0), "").strip()
-                except Exception:
-                    pass
+            # Extract and remove the strict JSON export from Markdown output.
+            extracted_budget, result = extract_exported_budget(result)
             # Enforce the live-searched fare and flag whether the displayed fare is search-backed
             if extracted_budget and isinstance(extracted_budget, dict):
+                parsed_adults, parsed_children = parse_travel_party(enhanced_family)
+                extracted_budget, _ = validate_and_recompute_budget(
+                    extracted_budget,
+                    parsed_adults,
+                    parsed_children,
+                    trip_num_days,
+                    hotel_nights,
+                    currency_symbol,
+                    live_fare["fare_pp"] if live_fare else None,
+                )
                 if live_fare:
-                    extracted_budget["flight_pp"] = live_fare["fare_pp"]
                     if live_fare["airline"]:
                         extracted_budget["airline_name"] = live_fare["airline"]
                 extracted_budget["flight_fare_verified"] = bool(live_fare)
