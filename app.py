@@ -22,7 +22,6 @@ import streamlit as st
 from utils import (
     setup_safe_console_output,
     generate_default_demo_dates,
-    generate_booking_timeline
 )
 
 # Apply safe writer globally for Windows Unicode symbol handling
@@ -240,13 +239,41 @@ if __name__ == "__main__":
         col1, col2 = st.columns([1.2, 1.7])
 
     with col1:
-        st.markdown(render_section_header("Vacation Specifications", icon="📍", subtitle="Enter trip details"), unsafe_allow_html=True)
+        st.markdown(
+            render_section_header(
+                "Plan Your Vacation",
+                icon="✨",
+                subtitle="Start with the experience you want, then add the trip details.",
+            ),
+            unsafe_allow_html=True,
+        )
         # Show prominent warning if OpenAI key is not present so users notice immediately
         if not default_openai_api_key:
             st.warning("OpenAI API key not found. The 'Generate Vacation Plan' button requires an API key to run the planner.")
         
         with st.form("planning_form"):
-            # Source & Target Destination Inputs stacked cleanly for readability
+            st.markdown("#### 1. Your trip vision")
+            st.caption("Tell us what you want to experience and what we should prioritize or avoid.")
+
+            vacation_goal_input = st.text_area(
+                "Vacation Goal & Experiences",
+                value="Plan a 7-day family vacation focusing on Rome, Florence, and Venice.",
+                placeholder="e.g. Explore historical landmarks, local cuisine, and anime shops",
+                help="Describe the trip you want: destinations, experiences, and any must-do activities.",
+                height=110,
+            )
+
+            preferences = st.text_area(
+                "Preferences & Constraints",
+                value="Moderate budget, kid-friendly activities, avoid long overnight travel, prefer central accommodations",
+                placeholder="e.g. Budget-friendly, relaxed pace, food focus, close to train stations",
+                help="Share budget, pace, accessibility or dietary needs, and anything you want to avoid.",
+                height=100,
+            )
+
+            st.markdown("---")
+            st.markdown("#### 2. Trip logistics")
+
             origin_city = st.text_input(
                 "🛫 Source / Departure Location",
                 value="New Delhi, India (DEL)",
@@ -260,14 +287,6 @@ if __name__ == "__main__":
                 help="Enter the arrival city and country (or airport code) for accurate flight searches; a country alone is not specific enough."
             )
 
-            # Vacation Goal
-            vacation_goal_input = st.text_area(
-                "Vacation Goal & Experiences",
-                value="Plan a 7-day family vacation focusing on Rome, Florence, and Venice.",
-                placeholder="e.g. Explore historical landmarks, local cuisine, and anime shops",
-                height=80
-            )
-            
             # Travel Dates selection
             use_custom_date = st.checkbox("Use custom date description (e.g. 'a week during summer break')", value=False)
             
@@ -295,14 +314,6 @@ if __name__ == "__main__":
                 placeholder="e.g. 1 adult OR 2 adults, 2 kids ages 10 and 6"
             )
 
-            # Preferences
-            preferences = st.text_area(
-                "Preferences & Constraints",
-                value="Moderate budget, kid-friendly activities, avoid long overnight travel, prefer central accommodations",
-                placeholder="e.g. Budget-friendly, food focus, close to train stations",
-                height=80
-            )
-            
             submit_btn = st.form_submit_button("🚀 Generate Vacation Plan", type="primary", use_container_width=True)
 
         # Add quick demo buttons outside the form
@@ -497,28 +508,6 @@ if __name__ == "__main__":
                 flags=re.IGNORECASE
             )
             st.markdown(display_text, unsafe_allow_html=False)
-
-            # 2. Display dynamically calculated booking timeline (with ASAP corrections)
-            booking_timeline_html = generate_booking_timeline(res["enhanced_dates"])
-            if booking_timeline_html:
-                # Render booking timeline in a green-styled boxed HTML (matches Money Saving Tips style)
-                import re as _re_bt
-                html_raw = booking_timeline_html.strip()
-                # Remove leading markdown heading markers if present
-                html_raw = _re_bt.sub(r'(?m)^\s*#{1,6}\s*', '', html_raw)
-                # Convert bold markdown to <strong>
-                html_body = _re_bt.sub(r"\*\*(.*?)\*\*", r"<strong>\1</strong>", html_raw)
-                html_body = html_body.replace('\r\n', '\n').replace('\n\n', '<br/><br/>').replace('\n', '<br/>')
-                timeline_html = (
-                    "<div style='background: linear-gradient(135deg, #f0fdf4 0%, #dcfce7 100%);"
-                    "border: 1px solid #86efac; border-left: 4px solid #16a34a; border-radius: 10px; padding: 18px 22px; margin-bottom: 18px;'>"
-                    "<div style='font-family:\'Noto Sans\',sans-serif; font-size:1rem; font-weight:700; color:#15803d; margin-bottom:10px;'>"
-                    "📅 Calculated Booking Milestones & Deadlines"
-                    "</div>"
-                    f"{html_body}"
-                    "</div>"
-                )
-                st.markdown(timeline_html, unsafe_allow_html=True)
 
             # 3. Web Sources used by Tavily (only shown when Tavily was active)
             sources = res.get("sources", [])

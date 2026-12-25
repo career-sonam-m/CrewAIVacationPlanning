@@ -2,25 +2,12 @@
 Utility Functions - CrewAI Vacation Planner
 
 This module contains stateless helper functions for travel date processing,
-booking checklist timeline HTML generation, destination local currency symbol extraction,
-and console Unicode safety.
+destination local currency symbol extraction, and console Unicode safety.
 """
 
 import re
 import sys
 from datetime import datetime, timedelta
-
-# Booking milestones configuration offsets (in days before travel date) and task labels
-BOOKING_MILESTONE_OFFSETS = {
-    "flights":           (120, "Book international/long flights"),
-    "travel_insurance":  (90,  "Purchase travel insurance"),
-    "accommodations":    (60,  "Book hotels/accommodations"),
-    "transport":         (45,  "Book car rentals/rail passes"),
-    "attractions":       (30,  "Book attraction tickets and passes"),
-    "dining":            (21,  "Make dining reservations"),
-    "airport_transfers": (14,  "Arrange airport transfers and logistics"),
-}
-
 
 class UnicodeSafeWriter:
     """Safe stdout/stderr writer wrapper for Windows console to prevent UnicodeEncodeError
@@ -185,37 +172,6 @@ def validate_and_adjust_dates(date_str: str) -> str:
     except Exception as e:
         print(f"[Error] Date parsing error: {e}")
         return date_str
-
-
-def generate_booking_timeline(date_str: str) -> str:
-    """Generate dynamic booking timeline based on travel dates.
-    Shows ASAP cleanly (without any past date) for items whose deadline has passed."""
-    try:
-        if " to " in date_str:
-            start_date_str = date_str.split(" to ")[0].strip()
-        else:
-            start_date_str = date_str.strip()
-
-        start_date = datetime.strptime(start_date_str, "%Y-%m-%d")
-
-        timeline = {}
-        for key, (days, description) in BOOKING_MILESTONE_OFFSETS.items():
-            timeline[key] = (start_date - timedelta(days=days), description)
-
-        today = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
-        timeline_str = "\n#### Actionable Booking Checklist\n\n"
-
-        for item, (deadline, description) in timeline.items():
-            if deadline <= today:
-                timeline_str += f"- **ASAP** ⚡: {description}\n"
-            else:
-                timeline_str += f"- **{deadline.strftime('%B %d, %Y')}**: {description}\n"
-
-        return timeline_str
-
-    except Exception as e:
-        print(f"[Warning] Could not generate booking timeline: {e}")
-        return ""
 
 
 def generate_default_demo_dates() -> str:

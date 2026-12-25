@@ -1376,7 +1376,7 @@ def run_vacation_planner(vacation_goal, dates, family_size, preferences, api_key
                 "  4) transport saving, 5) activities/attractions saving\n"
                 f"  {booking_guidance}"
                 "  Do not make up savings; use a sourced estimate or state that savings vary.\n"
-                "- DO NOT write any booking checklist or booking timeline section — that is handled separately.\n"
+                "- Do not include a booking checklist or booking timeline section.\n"
                 "- RAW DATA EXPORT: At the very end of your response, output a strict JSON block enclosed in ```json ... ``` tags containing exactly these keys in local currency (costs as floats, text as strings, counts as integers):\n"
                 '  {"airline_name": "<airline only if sourced, otherwise null>", "flight_route": "<exact origin city/airport to destination city/airport>", "flight_pp": <round-trip fare PER PERSON>, "hotel_pn": <combined nightly cost for all rooms>, "food_ppd": <food cost PER PERSON PER DAY>, "attraction_costs": [{"name": "<attraction>", "description": "<short description>", "opening_note": "<official date-specific hours/source or explicitly unverified>", "total_cost": <total for all travelers>}], "activities": <MUST equal sum of exactly 10 attraction_costs.total_cost; no unexplained amount>, "transport": <total local transport cost>, "num_adults": <total adults>, "num_children": <total children>, "num_days": '
                 f'<MUST be exactly {trip_num_days}, the trip duration given above — do not use any other number>, "contingency_pct": <the exact contingency percentage you used, e.g. 12.0>}}\n\n'
